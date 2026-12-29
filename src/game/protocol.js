@@ -71,6 +71,7 @@ export function parseClientMessage(m) {
     case 'chat': return typeof m.text === 'string' && m.text.length <= MAX_CHAT * 2 ? { type: 'chat', text: m.text.trim().slice(0, MAX_CHAT) } : null
     case 'ping': return finite(m.at) ? { type: 'ping', at: m.at } : null
     case 'pong': return finite(m.at) ? { type: 'pong', at: m.at } : null
+    case 'ready': return typeof m.on === 'boolean' ? { type: 'ready', on: m.on } : null
     case 'bye': return { type: 'bye' }
     default: return null
   }
@@ -90,6 +91,7 @@ export function parseHostMessage(m) {
     case 'welcome': return typeof m.id === 'string' && Number.isInteger(m.v) ? m : null
     case 'chat': return typeof m.name === 'string' && typeof m.text === 'string' && m.text.length <= MAX_CHAT ? m : null
     case 'ping': case 'pong': return finite(m.at) ? m : null
+    case 'ready': return Array.isArray(m.ids) && m.ids.length <= 12 && m.ids.every(id => typeof id === 'string') ? { type: 'ready', ids: m.ids } : null
     case 'reject': case 'bye': return { type: m.type, message: typeof m.message === 'string' ? m.message.slice(0, 120) : '' }
     default: return null
   }

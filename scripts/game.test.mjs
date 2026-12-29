@@ -367,3 +367,37 @@ test('command sanitizer rejects bad slots and stale sequence numbers', () => {
   assert.equal(sanitizeCommand({ seq: 5 }, 5), null)
   assert.equal(sanitizeCommand({ seq: 1.5 }, 0), null)
 })
+
+// One bot and one player in the open, 13 m apart. Returns the bot's damage and its first shot time.
+function botDuel(level, { facing = true, seconds = 6 } = {}) {
+  const a = new Authority(), me = a.add('me', 'Me'), b = a.add('b', 'B', true, level)
+  a.start(); a.phase = 'playing'
+  Object.assign(me, { x: 0, y: 0, z: -20, protect: 0, hp: 1e6, armor: 0 })
+  Object.assign(b, { x: 0, y: 0, z: -33, yaw: facing ? Math.PI : 0, protect: 0 })
+  let first = Infinity
+  for (let i = 0; i < seconds * 60; i++) {
+    a.tick(DT)
+    for (const e of a.events.splice(0)) if (e.type === 'shot' && e.id === 'b') first = Math.min(first, i / 60)
+  }
+  return { damage: 1e6 - me.hp, first }
+}
+
+test('bot difficulty: each level does clearly more damage than the one below', () => {
+  const total = level => Array.from({ length: 60 }, () => botDuel(level).damage).reduce((x, y) => x + y)
+  const easy = total('easy'), medium = total('medium'), hard = total('hard')
+  assert.ok(easy > 0 && medium > easy * 1.15 && hard > medium * 1.3, `${easy} / ${medium} / ${hard}`)
+})
+
+test('bots need time to react and do not see behind themselves', () => {
+  for (const [level, least] of [['easy', 0.8], ['medium', 0.5], ['hard', 0.3]]) {
+    for (let n = 0; n < 20; n++) assert.ok(botDuel(level, { seconds: 3 }).first >= least, level)
+  }
+  const a = new Authority(), me = a.add('me', 'Me'), b = a.add('b', 'B', true, 'easy')
+  a.start(); a.phase = 'playing'
+  Object.assign(me, { x: 0, y: 0, z: -20 }); Object.assign(b, { x: 0, y: 0, z: -33, yaw: 0 })
+  a.tick(DT)
+  assert.equal(b.ai.target, null)
+  a.damage(b, me, 1, 'body'); b.ai.losT = 0; a.tick(DT)
+  assert.equal(b.ai.target, me, 'being shot gives the shooter away')
+  assert.equal(new Authority().add('x', 'X', true, 'constructor').level, 'medium')
+})

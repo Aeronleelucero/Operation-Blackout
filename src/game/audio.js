@@ -125,8 +125,15 @@ export class Sound {
     this.tone(d, { t: 0.08, dur: 0.18, gain: 0.3, freq: base * 1.5, type: 'triangle' })
   }
 
-  hurt() { if (!this.ensure()) return; const d = this.out(0, 0.5); this.tone(d, { dur: 0.16, gain: 0.5, freq: 110, end: 55, type: 'sawtooth' }); this.noiseBurst(d, { dur: 0.1, gain: 0.3, type: 'lowpass', freq: 600 }) }
+  hurt(pan = 0) { if (!this.ensure()) return; const d = this.out(pan, 0.5); this.tone(d, { dur: 0.16, gain: 0.5, freq: 110, end: 55, type: 'sawtooth' }); this.noiseBurst(d, { dur: 0.1, gain: 0.3, type: 'lowpass', freq: 600 }) }
   beep(high = false) { if (!this.ensure()) return; const d = this.out(0, 0.35); this.tone(d, { dur: high ? 0.35 : 0.12, gain: 0.35, freq: high ? 1320 : 880, type: 'square' }) }
   ui() { if (!this.ensure()) return; const d = this.out(0, 0.25); this.tone(d, { dur: 0.05, gain: 0.2, freq: 660, end: 990, type: 'triangle' }) }
+  // Menu hardware. Browsers refuse audio before the first gesture, so stay silent until then
+  // instead of creating a context that would only log a warning.
+  get uiReady() { return !!this.ctx || !!navigator.userActivation?.hasBeenActive }
+  switchTick() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.16); this.noiseBurst(d, { dur: 0.022, gain: 0.7, freq: 3600, q: 5, attack: 0.001 }); this.tone(d, { dur: 0.018, gain: 0.16, freq: 1500, end: 700, type: 'square', attack: 0.001 }) }
+  switchThrow() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.34); this.noiseBurst(d, { dur: 0.03, gain: 0.8, freq: 2300, q: 3, attack: 0.001 }); this.noiseBurst(d, { t: 0.045, dur: 0.05, gain: 0.9, freq: 1100, q: 2, attack: 0.001 }); this.tone(d, { t: 0.045, dur: 0.06, gain: 0.35, freq: 170, end: 70 }) }
+  switchBack() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.26); this.noiseBurst(d, { dur: 0.04, gain: 0.8, freq: 1300, q: 2, attack: 0.001 }); this.tone(d, { dur: 0.05, gain: 0.25, freq: 130, end: 60 }) }
+  relay() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.4); this.noiseBurst(d, { dur: 0.05, gain: 0.8, freq: 800, q: 1.4, attack: 0.001 }); this.tone(d, { dur: 0.22, gain: 0.22, freq: 100, end: 98, type: 'sawtooth', attack: 0.01 }) }
   death() { if (!this.ensure()) return; const d = this.out(0, 0.5); this.tone(d, { dur: 0.6, gain: 0.35, freq: 300, end: 70, type: 'triangle' }) }
 }

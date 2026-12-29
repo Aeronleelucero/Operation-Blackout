@@ -9,7 +9,7 @@ const send = () => postMessage({ kind: 'state', snap: match.snapshot() })
 
 self.onmessage = ({ data: m }) => {
   switch (m.type) {
-    case 'add': match.add(m.id, m.name, m.bot); break
+    case 'add': match.add(m.id, m.name, m.bot, m.level); break
     case 'remove': match.remove(m.id); break
     case 'dropped': match.setConnected(m.id, false); break
     case 'rtt': match.setRtt(m.id, m.ms); break

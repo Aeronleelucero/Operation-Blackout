@@ -153,13 +153,13 @@ export function makeSoldier(colorIndex = 0) {
     x.fillStyle = '#ffffff'; x.fillText(p.name, 128, 26)
     x.fillStyle = team; x.fillRect(46, 38, 8, 10)
     x.fillStyle = '#10181fcc'; x.fillRect(58, 38, 140, 10)
-    x.fillStyle = p.protect > 0 ? '#6ee8ff' : p.hp > 50 ? '#9be35a' : p.hp > 25 ? '#ffc04a' : '#ff5a4a'
+    x.fillStyle = p.protect > 0 ? '#8fb3d1' : p.hp > 50 ? '#ebe7dc' : p.hp > 25 ? '#ffab2e' : '#ff5f4d'
     x.fillRect(60, 40, 136 * Math.max(0, p.hp) / 100, 6)
     texture.needsUpdate = true
   }
 
   return {
-    root, flashAt: -100, color: team,
+    root, label, flashAt: -100, color: team,
     hit() { hitT = 0.12 },
     update(p, dt, time, cameraPos) {
       const dead = p.hp <= 0

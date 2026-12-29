@@ -271,3 +271,10 @@ test('netsim: 12 players — host tick time, snapshot size and per-client bandwi
   assert.ok(m.downKBs < 400, `per-client downstream ${m.downKBs} KB/s`)
   assert.ok(m.avgCorrectionCm < 1)
 })
+
+test('protocol: lobby ready flags are validated in both directions', () => {
+  assert.deepEqual(parseClientMessage({ type: 'ready', on: true }), { type: 'ready', on: true })
+  for (const bad of [{ type: 'ready' }, { type: 'ready', on: 1 }]) assert.equal(parseClientMessage(bad), null)
+  assert.deepEqual(parseHostMessage({ type: 'ready', ids: ['a'] }), { type: 'ready', ids: ['a'] })
+  for (const bad of [{ type: 'ready', ids: [1] }, { type: 'ready', ids: Array(13).fill('a') }, { type: 'ready' }]) assert.equal(parseHostMessage(bad), null)
+})

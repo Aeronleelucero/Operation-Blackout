@@ -30,7 +30,7 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 240, deviceScaleFactor: 1, mobile: false })
   await send('Page.navigate', { url: process.argv[3] || 'http://127.0.0.1:5173/play.html?qa' })
   for (let i = 0; i < 60; i++) { if (await evaluate('!!window.__qa')) break; await wait(500) }
-  await evaluate('localStorage.setItem("ob-quality", "low"); document.getElementById("quality").value="low"; document.getElementById("quality").dispatchEvent(new Event("change")); document.getElementById("practiceBtn").click()')
+  await evaluate('localStorage.setItem("ob-quality", "low"); document.querySelector("#quality [value=low]").click(); document.getElementById("practiceBtn").click(); document.querySelector("#levels [value=medium]").click()')
   await wait(4000)
   await evaluate('for(const p of __qa.state().players) if(p.bot) __qa.command("remove", {id:p.id}); __qa.command("qaDuel"); __qa.control(); __qa.look(0,0); __qa.fire(true)')
   let d, baseline

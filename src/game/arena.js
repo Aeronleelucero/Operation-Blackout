@@ -130,7 +130,8 @@ export function buildArena(scene, quality = 'auto') {
 
   scene.background = new T.Color('#9fd2f2')
   scene.fog = new T.Fog('#c6e4f5', 110, 380)
-  scene.add(skyDome())
+  const sky = skyDome()
+  scene.add(sky)
 
   const hemi = new T.HemisphereLight('#e4f3ff', '#8c8274', 2.05)
   scene.add(hemi)
@@ -297,5 +298,6 @@ export function buildArena(scene, quality = 'auto') {
   clouds.matrixAutoUpdate = false
   scene.add(clouds)
 
-  return { sun, hemi, arena, setShadows(on) { sun.castShadow = on } }
+  // sky/clouds are exposed so the menu can relight the same arena for dusk (menuscene.js).
+  return { sun, hemi, arena, sky, clouds, setShadows(on) { sun.castShadow = on } }
 }

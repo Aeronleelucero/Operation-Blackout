@@ -15,6 +15,15 @@ export const SPAWN_OCCUPIED = 1.6      // a living player this close makes a spa
 // hiccup (max 8 per tick), so long-run rate can never exceed real time (no speed hacks).
 const QUEUE_LIMIT = 40, BUDGET_CAP = 60, MAX_CMDS_PER_TICK = 8
 
+// Bot skill. react: seconds from sight to first shot. view: half-angle of sight (rad). lag: how far
+// behind a moving target they aim (s). error: aim wander (rad), settling over `settle` seconds.
+// turn: top turning speed (rad/s). track: how tightly the aim follows (1/s). burst / rest: seconds firing and pausing.
+export const BOT_LEVELS = {
+  easy: { react: 1.1, view: 0.9, range: 28, lag: 0.3, error: 0.085, settle: 2, turn: 2.6, track: 8, burst: 0.25, rest: 1, ads: false, strafe: 0.35 },
+  medium: { react: 0.7, view: 1.1, range: 38, lag: 0.2, error: 0.05, settle: 1.4, turn: 4, track: 11, burst: 0.35, rest: 0.65, ads: true, strafe: 0.7 },
+  hard: { react: 0.42, view: 1.4, range: 50, lag: 0.11, error: 0.026, settle: 0.8, turn: 6, track: 20, burst: 0.4, rest: 0.4, ads: true, strafe: 0.8 },
+}
+
 const r3 = v => Math.round(v * 1000) / 1000
 const randomId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
 const SPAWN_CLEAR = spawns.map(s => capsuleClear(s[0], s[1], s[2]))
@@ -55,7 +64,7 @@ export class Authority {
     return e
   }
 
-  add(id, name, bot = false) {
+  add(id, name, bot = false, level = 'medium') {
     if (this.players.has(id)) { this.setConnected(id, true); return this.players.get(id) }
     if (this.players.size >= MAX_PLAYERS) return null
     const p = makePlayer(id, sanitizeName(name), this.colorCursor++)
@@ -64,7 +73,8 @@ export class Authority {
     p.budget = 4
     p.rtt = 0
     p.connected = true
-    if (bot) p.ai = { target: null, wander: null, seen: 0, strafe: 1, strafeT: 0, lastPos: [p.x, p.z], stuckT: 0, losT: 0, visible: false, skill: 0.55 + Math.random() * 0.3 }
+    if (bot) p.ai = { target: null, wander: null, seen: 0, strafe: 1, strafeT: 0, lastPos: [p.x, p.z], stuckT: 0, losT: 0, react: 1, hurtBy: null, hurtAt: -9, err: [0, 0], errGoal: [0, 0], errT: 0, burstT: 0, firing: false, shaky: 0.85 + Math.random() * 0.3 }
+    if (bot) p.level = Object.hasOwn(BOT_LEVELS, level) ? level : 'medium'
     this.players.set(id, p)
     this.place(p, this.chooseSpawn(p))
     if (this.phase === 'playing' || this.phase === 'countdown') p.protect = PROTECT_SECONDS
@@ -259,6 +269,7 @@ export class Authority {
   }
 
   damage(target, attacker, amount, part) {
+    if (target.ai && attacker) { target.ai.hurtBy = attacker.id; target.ai.hurtAt = this.time }
     const absorbed = Math.min(target.armor, amount / 3)
     target.armor = Math.max(0, target.armor - absorbed)
     target.hp = Math.max(0, target.hp - (amount - absorbed))
@@ -353,47 +364,65 @@ export class Authority {
   // ---------------------------------------------------------------------------------------------
   botCommand(p, dt) {
     const ai = p.ai
-    const eye = eyePosition(p)
+    const L = BOT_LEVELS[p.level], eye = eyePosition(p)
     ai.losT -= dt
     if (ai.losT <= 0) {
       ai.losT = 0.15 + Math.random() * 0.1
-      let best = null, bestD = 55
+      let best = null, bestD = Infinity
+      const look = forward(p.yaw, 0)
       for (const q of this.players.values()) {
         if (q === p || q.hp <= 0) continue
         const dx = q.x - p.x, dy = q.y + q.height * 0.75 - eye.y, dz = q.z - p.z, d = Math.hypot(dx, dy, dz)
-        if (d > bestD) continue
+        const known = q === ai.target || (ai.hurtBy === q.id && this.time - ai.hurtAt < 2)
+        // New targets must be in range and in front; being shot gives the shooter away.
+        if (d > (known ? L.range * 1.3 : L.range)) continue
+        if (!known && dx * look.x + dz * look.z < Math.cos(L.view) * Math.hypot(dx, dz)) continue
+        const score = q === ai.target ? d * 0.7 : d
+        if (score >= bestD) continue
         const dir = { x: dx / d, y: dy / d, z: dz / d }
-        if (rayWorld(eye, dir, d).t >= d - 0.3) { best = q; bestD = d }
+        if (rayWorld(eye, dir, d).t >= d - 0.3) { best = q; bestD = score }
       }
-      if (best !== ai.target) ai.seen = 0
+      if (best !== ai.target) { ai.seen = 0; ai.react = L.react * (0.8 + Math.random() * 0.5); ai.errT = 0; ai.burstT = 0; ai.firing = false }
       ai.target = best
     }
     const cmd = { yaw: p.yaw, pitch: p.pitch, slot: 0 }
+    // Turns ease into the target instead of snapping to it; `rate` is the top speed in rad/s.
     const turn = (yaw, pitch, rate) => {
-      let dy = yaw - p.yaw
-      dy = Math.atan2(Math.sin(dy), Math.cos(dy))
-      cmd.yaw = p.yaw + clamp(dy, -rate * dt, rate * dt)
-      cmd.pitch = p.pitch + clamp(pitch - p.pitch, -rate * dt, rate * dt)
-      return Math.abs(dy) + Math.abs(pitch - p.pitch)
+      const dy = Math.atan2(Math.sin(yaw - p.yaw), Math.cos(yaw - p.yaw)), dp = pitch - p.pitch, ease = Math.min(1, L.track * dt)
+      cmd.yaw = p.yaw + clamp(dy * ease, -rate * dt, rate * dt)
+      cmd.pitch = p.pitch + clamp(dp * ease, -rate * dt, rate * dt)
+      return Math.abs(dy) + Math.abs(dp)
     }
     const q = ai.target
-    if (q && q.hp > 0) {
-      ai.seen += dt
-      const wobble = (1 - ai.skill) * 0.09
-      const tx = q.x + Math.sin(this.time * 2.3 + p.seed) * wobble * 6, tz = q.z + Math.cos(this.time * 1.7 + p.seed) * wobble * 6
-      const ty = q.y + q.height * (ai.skill > 0.75 ? 0.82 : 0.62)
-      const dx = tx - p.x, dz = tz - p.z, dist = Math.hypot(dx, dz)
-      const error = turn(Math.atan2(-dx, -dz), Math.atan2(ty - eye.y, dist), 4 + ai.skill * 5)
+    if (q && q.hp > 0) ai.seen += dt
+    // Noticing takes time: for the first half of the reaction the bot carries on with what it was doing.
+    if (q && q.hp > 0 && ai.seen > ai.react * 0.5) {
+      // It aims at where the target was a moment ago, so moving sideways makes a player hard to hit.
+      const pose = this.rewind(q, this.time - L.lag, 0.6)
+      const dx = pose.x - p.x, dz = pose.z - p.z, dist = Math.hypot(dx, dz)
+      // Aim wanders around that point, widest on first sight and tighter as the fight goes on.
+      ai.errT -= dt
+      if (ai.errT <= 0) {
+        ai.errT = 0.2 + Math.random() * 0.3
+        const size = L.error * ai.shaky * (1 + 1.5 * Math.exp(-ai.seen / L.settle)), angle = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * size
+        ai.errGoal = [Math.cos(angle) * r, Math.sin(angle) * r * 0.6]
+      }
+      const k = 1 - Math.exp(-8 * dt)
+      ai.err[0] += (ai.errGoal[0] - ai.err[0]) * k; ai.err[1] += (ai.errGoal[1] - ai.err[1]) * k
+      const error = turn(Math.atan2(-dx, -dz) + ai.err[0], Math.atan2(pose.y + pose.height * 0.58 - eye.y, dist) + ai.err[1], L.turn)
       ai.strafeT -= dt
-      if (ai.strafeT <= 0) { ai.strafe = Math.random() < 0.5 ? -1 : 1; ai.strafeT = 0.5 + Math.random() * 0.9 }
+      if (ai.strafeT <= 0) { ai.strafe = Math.random() > L.strafe ? 0 : Math.random() < 0.5 ? -1 : 1; ai.strafeT = 0.5 + Math.random() * 0.9 }
       cmd.a = ai.strafe < 0; cmd.d = ai.strafe > 0
       cmd.w = dist > 16; cmd.s = dist < 6
       cmd.jump = Math.random() < 0.006
-      cmd.crouch = dist > 20 && ai.skill > 0.7 && Math.sin(this.time + p.seed) > 0.6
+      cmd.crouch = dist > 20 && p.level === 'hard' && Math.sin(this.time + p.seed) > 0.6
       // Out of rifle ammo → pistol → knife (rush in and swing).
       cmd.slot = p.ammo[0] + p.reserve[0] > 0 ? 0 : p.ammo[1] + p.reserve[1] > 0 ? 1 : 2
-      cmd.aim = dist > 14 && cmd.slot !== 2
-      cmd.fire = ai.seen > 0.45 - ai.skill * 0.2 && error < 0.08 && Math.sin(this.time * 2.1 + p.seed) > -0.55
+      cmd.aim = L.ads && dist > 14 && cmd.slot !== 2
+      // Short bursts with a pause between them, once the reaction time is over.
+      ai.burstT -= dt
+      if (ai.burstT <= 0) { ai.firing = !ai.firing; ai.burstT = (ai.firing ? L.burst : L.rest) * (0.7 + Math.random() * 0.6) }
+      cmd.fire = ai.seen > ai.react && error < 0.12 && ai.firing
       if (cmd.slot === 2) { cmd.w = true; cmd.s = false; cmd.sprint = dist > 4; cmd.fire = dist < 2 && error < 0.3 }
       cmd.reload = cmd.slot !== 2 && p.ammo[cmd.slot] === 0
       return cmd

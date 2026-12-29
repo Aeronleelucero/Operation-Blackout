@@ -22,7 +22,7 @@ client ◀──{type:'ev'} events (reliable, ordered)─── host Room
 
 ## Transport
 * **Reliable/ordered** PeerJS DataConnection: handshake (`welcome`, protocol version), events
-  (kills, shots, pickups), chat, heartbeats.
+  (kills, shots, pickups), chat, lobby `ready` flags (advisory, not in snapshots), heartbeats.
 * **Unreliable/unordered** negotiated `RTCDataChannel` (`maxRetransmits: 0`) on the same peer
   connection: snapshots and input commands. PeerJS's own `reliable: false` only sets
   `ordered: false` and still retransmits, so it cannot drop stale state; this extra channel can.
