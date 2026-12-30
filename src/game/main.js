@@ -11,7 +11,7 @@ import { Room, CONN } from './network.js'
 import { Predictor, Interpolator } from './prediction.js'
 import { quantizeAngle } from './protocol.js'
 import { INTERP_DELAY } from './authority.js'
-import { DT, WEAPONS, PLAYER, rayWorld, rayPlayers, clamp, currentSpread, pickups } from './world.js'
+import { DT, WEAPONS, PLAYER, gunOf, gunId, cleanPrimary, rayWorld, rayPlayers, clamp, currentSpread, pickups } from './world.js'
 import { MenuScene } from './menuscene.js'
 import { Menu, explain, reducedMotion } from './menu.js'
 import * as hud from './hud.js'
@@ -41,6 +41,7 @@ try {
   settings.sensitivity = clamp(Number(localStorage.getItem('ob-sensitivity')) || 1.6, 0.5, 3)
   settings.fov = clamp(Number(localStorage.getItem('ob-fov')) || 90, 70, 110)
   settings.quality = localStorage.getItem('ob-quality') || 'auto'
+  settings.primary = cleanPrimary(Number(localStorage.getItem('ob-primary')))
   settings.botLevel = localStorage.getItem('ob-bots') || 'medium'
   settings.sound = localStorage.getItem('ob-sound') !== 'off'
   $('name').value = localStorage.getItem('ob-name') || 'Strike One'
@@ -153,6 +154,11 @@ const room = new Room({
   onConnection,
   onReady: () => roster(),
 })
+room.primary = settings.primary || 0
+menu.onEquip = primary => {
+  room.setPrimary(primary)
+  if (playing && me && me.primary !== primary) notice(WEAPONS[primary].name.split(' ')[0] + ' ready on your next respawn', 3)
+}
 
 function onConnection(conn, reason) {
   $('netBanner').hidden = conn !== CONN.RECONNECTING || !playing
@@ -265,9 +271,10 @@ function handleEvent(e) {
         from = new T.Vector3(0.06, 1.33, -0.95).applyMatrix4(model.root.matrixWorld)
         effects.muzzle(from)
       }
-      effects.tracer(from, point, 220)
+      for (const p of e.pellets || [e.point]) effects.tracer(from, new T.Vector3(p.x, p.y, p.z), 220)
+      if (e.pellets) for (const p of e.pellets) if (!p.body) effects.impact(new T.Vector3(p.x, p.y, p.z), p.n)
       if (e.hit) { effects.blood(point, point.clone().sub(from).normalize(), e.part === 'head'); soldiers.get(e.hit)?.hit() }
-      else effects.impact(point, e.n)
+      else if (!e.pellets) effects.impact(point, e.n)
       if (me) {
         const d = Math.hypot(e.o.x - me.x, e.o.z - me.z)
         const rel = Math.atan2(e.o.x - me.x, e.o.z - me.z) - yaw
@@ -323,14 +330,14 @@ function handleEvent(e) {
 function controlling() {
   return playing && !paused && $('chatInput').hidden && (locked || dragLook || qaControl) && me && me.hp > 0 && state.phase === 'playing'
 }
-const empty = (p, i) => !WEAPONS[i].melee && p.ammo[i] + p.reserve[i] === 0
+const empty = (p, i) => !gunOf(p, i).melee && p.ammo[i] + p.reserve[i] === 0
 function command() {
   const on = controlling()
   yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)) // keep yaw in (−π, π]: the host's modulo is then a no-op
   // Never leave the player without an attack: a dry gun falls through to the next usable weapon.
   if (on && (fireHeld || latch.fire) && me && empty(me, slot) && me.reload <= 0) {
     slot = slot === 0 && !empty(me, 1) ? 1 : 2
-    notice(slot === 1 ? 'Rifle empty, sidearm out' : 'Out of ammo, knife out', 1.2)
+    notice(slot === 1 ? gunOf(me, 0).name.split(' ')[0] + ' empty, sidearm out' : 'Out of ammo, knife out', 1.2)
   }
   const cmd = {
     seq: predictor.nextSeq(performance.now()),
@@ -382,7 +389,7 @@ function pause(deploy = false) {
   $('pauseText').textContent = deploy ? 'Lock your mouse to drop in.' : 'The match keeps running while you are here.'
   $('resumeBtn').lastElementChild.textContent = deploy ? 'DROP IN' : 'RESUME'
   $('scoreOverlay').hidden = true
-  if (menu.current !== 'pause' && !(menu.current === 'settings' && menu.back === 'pause')) menu.show('pause')
+  if (menu.current !== 'pause' && !(['settings', 'loadout'].includes(menu.current) && menu.back === 'pause')) menu.show('pause')
 }
 function enterMatch() {
   playing = true
@@ -492,7 +499,7 @@ document.addEventListener('pointerlockerror', () => notice('This browser blocked
 document.addEventListener('mousemove', e => {
   if (!playing || paused || !$('chatInput').hidden || (!locked && !dragLook)) return
   const dx = clamp(e.movementX || 0, -400, 400), dy = clamp(e.movementY || 0, -400, 400)
-  const ads = me?.aiming ? WEAPONS[me.weapon].adsSens : 1
+  const ads = me?.aiming ? gunOf(me).adsSens : 1
   const s = 0.00165 * settings.sensitivity * ads * (settings.fov / 90)
   yaw -= dx * s
   pitch = clamp(pitch - dy * s, -1.5, 1.5)
@@ -555,29 +562,31 @@ const verticalFov = hfov => T.MathUtils.radToDeg(2 * Math.atan(Math.tan(T.MathUt
 // ------------------------------------------------------------------------------------ local effects
 function localFire(ev) {
   if (ev.melee) { view.fire(); sound.swing(); return }
-  const W = WEAPONS[me.weapon]
+  const W = gunOf(me)
   view.fire()
-  sound.shot(me.weapon)
-  kick += 0.02 * (me.aiming ? 0.5 : 1)
+  sound.shot(gunId(me))
+  kick += (W.pellets || W.scope ? 0.05 : 0.02) * (me.aiming ? 0.5 : 1)
   kickYaw += (Math.random() - 0.5) * 0.006
   // Predicted tracer/impact (the host decides hits; recoil/spread come from the shared simulation).
-  const wall = rayWorld(ev.origin, ev.dir, W.range)
   const poses = []
   for (const p of state.players) if (p.id !== room.id && p.hp > 0 && p.connected !== false) { const pose = interp.sample(p.id, renderTime()); if (pose) poses.push(pose) }
-  const hit = rayPlayers(ev.origin, ev.dir, wall.t, poses)
-  const t = hit.target ? hit.t : wall.t
-  const end = tmpV2.set(ev.origin.x + ev.dir.x * t, ev.origin.y + ev.dir.y * t, ev.origin.z + ev.dir.z * t).clone()
   const muzzle = view.muzzleWorld(camera)
-  effects.tracer(muzzle, end, 300)
+  for (const dir of ev.dirs) {
+    const wall = rayWorld(ev.origin, dir, W.range)
+    const hit = rayPlayers(ev.origin, dir, wall.t, poses)
+    const t = hit.target ? hit.t : wall.t
+    const end = new T.Vector3(ev.origin.x + dir.x * t, ev.origin.y + dir.y * t, ev.origin.z + dir.z * t)
+    effects.tracer(muzzle, end, 300)
+    if (!hit.target && t < W.range - 0.5) effects.impact(end, wall.normal)
+  }
   effects.muzzle(muzzle, true)
-  if (!hit.target && t < W.range - 0.5) effects.impact(end, wall.normal)
 }
 
 function localEvents(ev) {
   if (!ev) return
   if (ev.fired) localFire(ev)
   if (ev.empty) sound.dry()
-  if (ev.reloadStart) sound.reload(me.weapon)
+  if (ev.reloadStart) sound.reload(gunId(me))
   if (ev.swapped) sound.swap()
   if (ev.jumped) { sound.jump(); view.jump() }
   if (ev.landed) { sound.land(ev.impact); view.land(ev.impact); landDip = Math.min(0.12, ev.impact * 0.008) }
@@ -686,13 +695,13 @@ function frame(now) {
       // rolls the view, so being hit never moves the crosshair off its target.
       camera.rotation.set(clamp(pitch + (me.recoil || 0) + kick, -1.55, 1.55), yaw + (me.recoilYaw || 0) + kickYaw, roll + flinch.x)
     }
-    const zoom = me.aiming ? WEAPONS[me.weapon].adsZoom : 1
+    const zoom = me.aiming ? gunOf(me).adsZoom : 1
     const targetFov = verticalFov(settings.fov) / zoom + (me.sprinting ? 3 : 0) + (me.slide > 0 ? 5 : 0)
     camera.fov = T.MathUtils.damp(camera.fov, targetFov, 14, dt)
     camera.updateProjectionMatrix()
-    view.setWeapon(me.weapon)
+    view.setWeapon(gunId(me))
     const side = me.vx * Math.cos(yaw) - me.vz * Math.sin(yaw)
-    const W = WEAPONS[me.weapon]
+    const W = gunOf(me)
     view.update(dt, {
       speed, ground: me.ground, sprinting: me.sprinting, aiming: me.aiming, crouched: me.crouched, swap: me.swap, dead,
       lookDX, lookDY, strafe: side, reloadT: me.reload > 0 && W.reload ? 1 - me.reload / W.reload : -1,
@@ -716,13 +725,15 @@ function frame(now) {
 
   renderer.clear()
   renderer.render(scene, camera)
-  if (playing && me && view.lowered < 0.98) {
+  const armory = menu.current === 'loadout', scoped = !!(playing && me && view.scoped && me.hp > 0)
+  if (playing && me && view.lowered < 0.98 && !scoped && !armory) {
     renderer.clearDepth()
     renderer.render(view.scene, view.camera)
   }
-  if (!playing) { menuScene.renderArmory(dt); placePodium() }
+  if (armory) menuScene.renderArmory(dt)
+  if (!playing) placePodium()
 
-  hud.frame({ now: performance.now(), me, yaw, gap: crossGap, aim: view.aim, playing })
+  hud.frame({ now: performance.now(), me, yaw, gap: crossGap, aim: view.aim, playing, scoped })
   uiClock += dt
   if (uiClock > 0.1 && playing) { hudSlow(); uiClock = 0 }
 
@@ -755,7 +766,7 @@ window.blackoutDiagnostics = () => ({
   renderer: { ...renderer.info.render }, memory: { ...renderer.info.memory }, programs: renderer.info.programs?.length, phase: state.phase, room: room.code, isHost: room.isHost, fps, locked,
   effects: { tracers: effects.t.filter(t => t.life > 0).length, emitted: effects.tracerCount, max: effects.maxT },
   conn: room.conn, sid: interp.sid, round: state.round, soldiers: soldiers.size,
-  me: me && { x: me.x, y: me.y, z: me.z, hp: me.hp, ammo: me.ammo, reserve: me.reserve, weapon: me.weapon, ground: me.ground, aiming: me.aiming, kills: serverMe?.kills, height: me.height, slide: me.slide, protect: me.protect },
+  me: me && { x: me.x, y: me.y, z: me.z, hp: me.hp, ammo: me.ammo, reserve: me.reserve, weapon: me.weapon, primary: me.primary, ground: me.ground, aiming: me.aiming, kills: serverMe?.kills, height: me.height, slide: me.slide, protect: me.protect },
   pending: predictor.pending.length, prediction: { ...predictor.stats }, interpolation: { ...interp.stats }, net: { ...room.metrics },
   paused, playing, chatHidden: $('chatInput').hidden, qaControl, inLobbyView,
   players: state.players.map(p => ({ id: p.id, name: p.name, x: p.x, y: p.y, z: p.z, hp: p.hp, kills: p.kills, deaths: p.deaths, connected: p.connected })),

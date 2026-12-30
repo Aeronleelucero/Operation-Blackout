@@ -2,7 +2,7 @@
 // loadout armory and the results podium. Everything here exists only while a menu is showing.
 // setMatch(true) hides the rig and restores the exact daylight the match has always used.
 import * as T from 'three'
-import { buildRifle, buildPistol, buildKnife } from './weapons3d.js'
+import { GUN_BUILDERS } from './guns3d.js'
 import { makeSoldier } from './soldier.js'
 import { glowTexture } from './textures.js'
 
@@ -115,13 +115,13 @@ export class MenuScene {
     this.turn = new T.Group()
     this.turn.rotation.x = 0.1
     s.add(this.turn)
-    this.models = [buildRifle, buildPistol, buildKnife].map((build, i) => {
+    this.models = GUN_BUILDERS.map((build, i) => {
       const { root, flash } = build(view.M)
       if (flash) flash.visible = false
       const spin = new T.Group(), box = new T.Box3()
       root.updateMatrixWorld(true)
       root.traverse(o => { if (o.isMesh && o.visible && !(flash && o.parent === flash)) box.expandByObject(o) })
-      const size = box.getSize(V(0, 0, 0)), k = [0.98, 0.6, 0.72][i] / Math.max(size.x, size.y, size.z)
+      const size = box.getSize(V(0, 0, 0)), k = [0.92, 0.6, 0.72, 0.86, 0.96, 1.02, 1.16][i] / Math.max(size.x, size.y, size.z)
       root.position.copy(box.getCenter(V(0, 0, 0))).multiplyScalar(-1)
       spin.add(root)
       spin.scale.setScalar(k)
@@ -283,12 +283,11 @@ export class MenuScene {
 
   // Second pass, over the arena, when the loadout screen is open.
   renderArmory(dt) {
-    if (this.shot !== 'loadout') return
     if (!this.reducedMotion()) this.angle += dt * 0.6
     this.models.forEach((m, i) => { m.visible = i === this.weapon; m.rotation.y = this.angle })
     const cam = this.armoryCam, w = innerWidth, h = innerHeight
     cam.aspect = w / h
-    cam.setViewOffset(w, h, -w * 0.225, h * 0.03, w, h)
+    cam.setViewOffset(w, h, -w * 0.225, h * 0.05, w, h)
     cam.updateProjectionMatrix()
     this.renderer.clearDepth()
     this.renderer.render(this.armory, cam)

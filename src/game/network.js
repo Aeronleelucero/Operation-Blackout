@@ -111,6 +111,7 @@ export class Room {
     this.onChat = onChat
     this.onConnection = onConnection || (() => {})
     this.onReady = onReady || (() => {})
+    this.primary = 0           // chosen gun id, sent with the join request and on every change
     this.ready = new Set()     // lobby only: tokens of players who marked themselves ready
     this.peer = null
     this.members = new Map()   // host: token → { link, name, rtt, limits, strikes, lost, grace }
@@ -200,13 +201,19 @@ export class Room {
   setReady(on) { if (!this.isHost) this.link?.sendReliable({ type: 'ready', on }) }
   returnToLobby() { if (this.isHost && this.authority) { this.command('lobby'); this.publish() } }
 
+  setPrimary(primary) {
+    this.primary = primary
+    if (this.authority) this.command('loadout', { id: this.id, primary })
+    else this.link?.sendReliable({ type: 'loadout', primary })
+  }
+
   practice(name, level = 'medium') {
     this.cleanup()
     this.id = 'local'
     this.isHost = true
     this.createAuthority()
-    this.command('add', { id: this.id, name })
-    for (let i = 0; i < 5; i++) this.command('add', { id: 'bot-' + i, name: ['Viper', 'Rook', 'Ghost', 'Echo', 'Flint'][i], bot: true, level })
+    this.command('add', { id: this.id, name, primary: this.primary })
+    for (let i = 0; i < 5; i++) this.command('add', { id: 'bot-' + i, name: ['Viper', 'Rook', 'Ghost', 'Echo', 'Flint'][i], bot: true, level, primary: [0, 4, 3, 0, 4][i] })
     this.command('start')
     this.publish()
     this.setConn(CONN.CONNECTED, 'practice')
@@ -240,7 +247,7 @@ export class Room {
       if (session !== this.session) return
       if (host) {
         if (this.conn !== CONN.CONNECTING) return // signaling reconnect, not a new room
-        this.command('add', { id: this.id, name: this.name })
+        this.command('add', { id: this.id, name: this.name, primary: this.primary })
         this.publish()
         this.setConn(CONN.CONNECTED, 'Room ' + this.code + ' ready')
         this.status('Room open')
@@ -287,7 +294,7 @@ export class Room {
       const link = new Link(conn, this.metrics)
       link.attachStateChannel()
       const token = meta.token
-      const member = this.members.get(token) || { name: sanitizeName(meta.name), strikes: 0, limits: { c: new RateLimiter(150, 60), chat: new RateLimiter(2, 3), ready: new RateLimiter(4, 6), pong: new RateLimiter(6, 6) } }
+      const member = this.members.get(token) || { name: sanitizeName(meta.name), strikes: 0, limits: { c: new RateLimiter(150, 60), chat: new RateLimiter(2, 3), ready: new RateLimiter(4, 6), loadout: new RateLimiter(4, 8), pong: new RateLimiter(6, 6) } }
       clearTimeout(member.grace)
       const old = member.link
       member.link = link
@@ -300,7 +307,7 @@ export class Room {
       conn.on('close', () => this.memberLost(token, member, link, session))
       conn.on('error', () => this.memberLost(token, member, link, session))
       link.sendReliable({ type: 'welcome', id: token, v: PROTOCOL_VERSION, code: this.code })
-      this.command('add', { id: token, name: member.name })
+      this.command('add', { id: token, name: member.name, primary: meta.primary })
       this.publish()
       this.publishReady()
     })
@@ -328,6 +335,8 @@ export class Room {
       if (!member.limits.ready.allow(t)) return
       if (m.on) this.ready.add(token); else this.ready.delete(token)
       this.publishReady()
+    } else if (m.type === 'loadout') {
+      if (member.limits.loadout.allow(t)) this.command('loadout', { id: token, primary: m.primary })
     } else if (m.type === 'bye') {
       member.leaving = true
       link.close()
@@ -390,7 +399,7 @@ export class Room {
   // ----------------------------------------------------------------------------- client side
   connectToHost(session) {
     if (session !== this.session || !this.peer || this.peer.destroyed) return
-    const conn = this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json', metadata: { name: this.name, token: this.id, v: PROTOCOL_VERSION } })
+    const conn = this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json', metadata: { name: this.name, token: this.id, v: PROTOCOL_VERSION, primary: this.primary } })
     const link = new Link(conn, this.metrics)
     let welcomed = false
     conn.on('open', () => {

@@ -138,20 +138,26 @@ kbd { display: inline-block; min-width: 1.75em; padding: .05em .45em .1em; text-
 #lobbyHint { margin-left: 12px; color: var(--concrete); font-weight: 500 }
 
 /* ------------------------------------------------------------------ Loadout */
-.weapon-tabs { display: flex; flex-direction: column; margin: calc(22 * var(--u)) 0 calc(18 * var(--u)); max-width: 430px }
-.weapon-tabs button { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 14px; padding: 0 14px 0 0; height: max(48px, calc(62 * var(--u))); text-align: left; background: var(--night-2); border: 0; border-bottom: 2px solid var(--night) }
-.weapon-tabs i { display: grid; place-items: center; align-self: stretch; width: 1.6em; font: 900 max(28px, calc(38 * var(--u)))/1 var(--stencil); background: #2a374b }
-.weapon-tabs span { font: 900 max(28px, calc(38 * var(--u)))/1 var(--stencil) }
-.weapon-tabs small { font-size: var(--fs-s); color: var(--dust); text-transform: capitalize; justify-self: end }
-.weapon-tabs [aria-selected=true] { color: var(--ink); background: var(--concrete) }
-.weapon-tabs [aria-selected=true] i { color: var(--ink); background: var(--amber) }
-.weapon-tabs [aria-selected=true] small { color: #48432f }
-#weaponStats { max-width: 430px; min-height: calc(10 * max(27px, 34 * var(--u))) }
-#weaponStats dl > div { display: grid; grid-template-columns: 1fr auto; align-items: center; height: max(27px, calc(34 * var(--u))); border-bottom: 1px solid var(--line); position: relative }
+.weapon-list { display: flex; flex-direction: column; max-width: 430px }
+.weapon-list button { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 14px; height: max(44px, calc(60 * var(--u))); padding: 0 14px; text-align: left; background: var(--night-2); border: 0; border-left: 10px solid #2a374b; border-bottom: 2px solid var(--night) }
+.weapon-list span { font: 900 max(27px, calc(38 * var(--u)))/1 var(--stencil) }
+.weapon-list small { font-size: var(--fs-s); font-weight: 600; color: var(--dust) }
+.weapon-list button:focus { outline: 0; border-left-color: var(--concrete); background: #22304a }
+.weapon-list button:focus-visible { box-shadow: inset 0 0 0 2px var(--concrete) }
+.weapon-list [aria-checked=true] { color: var(--ink); background: var(--amber); border-left-color: var(--concrete) }
+.weapon-list [aria-checked=true]:focus { background: var(--amber) }
+.weapon-list [aria-checked=true] small { color: var(--ink) }
+[data-screen=loadout] h3 { margin: calc(20 * var(--u)) 0 6px; font: 700 var(--fs)/1.2 var(--sans); color: var(--concrete) }
+[data-screen=loadout] .row { margin-top: calc(22 * var(--u)) }
+#weaponStats { position: absolute; right: var(--edge); bottom: calc(var(--edge) + 48px); width: min(56vw, max(620px, calc(980 * var(--u)))); padding: 12px 18px 14px; background: #0b111be0 }
+#weaponStats h3 { margin: 0 0 4px; font: 900 max(27px, calc(38 * var(--u)))/1.1 var(--stencil) }
+#weaponStats dl { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: column; grid-template-rows: repeat(5, auto); column-gap: 32px }
+#weaponStats dl > div { display: grid; grid-template-columns: 1fr auto; align-items: center; height: max(27px, calc(36 * var(--u))); border-bottom: 1px solid var(--line) }
 #weaponStats dt { font-weight: 500; color: var(--dust) }
-#weaponStats dd { font-weight: 700; font-variant-numeric: tabular-nums }
-#weaponStats .barred { grid-template-columns: 1fr 38% 2.4em } #weaponStats .barred dd { order: 3; text-align: right }
+#weaponStats dd { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap }
+#weaponStats .barred { grid-template-columns: 1fr 26% 7em; column-gap: 10px } #weaponStats .barred dd { order: 3; text-align: right }
 #weaponStats .barred i { order: 2; height: 8px; background: linear-gradient(var(--concrete) 0 0) 0 / calc(var(--v) * 100%) 100% no-repeat #2a374b }
+#menu[data-from=pause] [data-screen=loadout] ~ #nameTag { visibility: hidden }
 
 /* ------------------------------------------------------------------ Settings */
 #settings { padding: 0 }
@@ -188,7 +194,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 34px; background: var
 
 /* ------------------------------------------------------------------ Pause */
 #pause .breakers { margin-top: calc(34 * var(--u)) }
-body[data-ui=pause] #hud :is(.hud-bl, .hud-br, #crosshair, #death, #elim, #notice, #telemetry, #netStats, #spawnShield), body[data-ui=settings] #hud { visibility: hidden }
+body[data-ui=pause] #hud :is(.hud-bl, .hud-br, #crosshair, #death, #elim, #notice, #telemetry, #netStats, #spawnShield), body:is([data-ui=settings], [data-ui=loadout]) #hud { visibility: hidden }
 
 /* ------------------------------------------------------------------ Results */
 #results::before { background: linear-gradient(180deg, #0b111bd9, #0b111b00 34%) }
@@ -265,6 +271,12 @@ body[data-ui=pause] #hud :is(.hud-bl, .hud-br, #crosshair, #death, #elim, #notic
 #hitmarker.hit .hm-hit, #hitmarker.head .hm-hit, #hitmarker.head .hm-head, #hitmarker.kill .hm-kill { display: block }
 #hitmarker.head { stroke: var(--alarm); stroke-width: 3.4 }
 #hitmarker.kill { stroke: var(--alarm); stroke-width: 6 }
+/* Sniper scope: everything outside the glass is black; mil marks every 5 % of the height. */
+#scope { position: absolute; inset: 0; background:
+  linear-gradient(#000 0 0) 50% 50% / 100% 1.5px no-repeat, linear-gradient(#000 0 0) 50% 50% / 1.5px 100% no-repeat,
+  linear-gradient(#000 0 0) calc(50% - 32vh) 50% / 24vh 5px no-repeat, linear-gradient(#000 0 0) calc(50% + 32vh) 50% / 24vh 5px no-repeat, linear-gradient(#000 0 0) 50% 95% / 5px 27vh no-repeat,
+  radial-gradient(circle at center, #0000 0 41.5vh, #000000b0 43.4vh, #05070a 44.6vh) }
+#scope::after { content: ''; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; background: var(--alarm) }
 /* Damage: a heavy curved bar with an arrowhead, on a ring around the crosshair, on the shooter's side.
    hud.js drives opacity and transform every frame, so there are no CSS transitions to fight it. */
 #dmgDirs { position: absolute; left: 50%; top: 50% }
@@ -330,6 +342,7 @@ body[data-engine=loading] #keys { visibility: hidden }
 body[data-engine=loading] :is(#hostBtn, #navJoin, #practiceBtn, #navLoadout, #navSettings) { pointer-events: none }
 
 @media (max-width: 1000px) {
+  #weaponStats { width: 48vw } #weaponStats dl { display: block } #weaponStats .barred { grid-template-columns: 1fr auto } #weaponStats .barred i { display: none }
   #roster { grid-template-columns: repeat(3, 1fr) } #keys, .weapon-slots { display: none }
 }
 @media (max-aspect-ratio: 1/1) { #title { font-size: 11vw } }

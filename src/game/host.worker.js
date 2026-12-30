@@ -9,7 +9,8 @@ const send = () => postMessage({ kind: 'state', snap: match.snapshot() })
 
 self.onmessage = ({ data: m }) => {
   switch (m.type) {
-    case 'add': match.add(m.id, m.name, m.bot, m.level); break
+    case 'add': match.add(m.id, m.name, m.bot, m.level, m.primary); break
+    case 'loadout': match.setPrimary(m.id, m.primary); break
     case 'remove': match.remove(m.id); break
     case 'dropped': match.setConnected(m.id, false); break
     case 'rtt': match.setRtt(m.id, m.ms); break
@@ -33,6 +34,7 @@ self.onmessage = ({ data: m }) => {
   if (m.type === 'qaEnd') match.timer = 0.01
   if (m.type === 'qaFreezeBots') for (const p of match.players.values()) if (p.bot) p.bot = 'frozen'
   if (m.type === 'qaTeleport') { const p = match.players.get(m.id), s = spawns[m.spawn % spawns.length]; if (p) Object.assign(p, { x: s[0], y: s[1], z: s[2] }) }
+  if (m.type === 'qaPlace') { const p = match.players.get(m.id); if (p) Object.assign(p, { x: m.x, y: m.y, z: m.z, vx: 0, vy: 0, vz: 0 }) }
   if (m.type === 'qaEmpty') { const p = match.players.get(m.id); if (p) { p.ammo = [0, 0, 0]; p.reserve = [0, 0, 0] } }
   if (m.type === 'qaKill') { const p = match.players.get(m.id); if (p) match.damage(p, null, 999, 'body') }
 }

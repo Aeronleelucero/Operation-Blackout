@@ -1,4 +1,4 @@
-// Original first-person weapon models (VX-7 carbine, P-11 sidearm) and gloved arms, built from
+// Original first-person weapon models (AR-15 carbine, P-11 sidearm) and gloved arms, built from
 // extruded profiles + primitives. Static parts are merged per material; animated parts stay separate.
 import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
@@ -39,12 +39,18 @@ export function weaponMaterials() {
     gloveKnuckle: S('#1a1c1e', 0.05, 0.6),
     sleeve: S('#ffffff', 0, 0.97, { map: camoTexture() }),
     sleeveDark: S('#363c31', 0, 0.98),
+    wood: S('#5a2d15', 0.05, 0.55),
+    woodDark: S('#3f2010', 0.05, 0.6),
+    olive: S('#4a5138', 0.08, 0.72),
+    dot: new T.MeshBasicMaterial({ color: '#ff5a3c', toneMapped: false }),
+    redShell: S('#a5322b', 0.05, 0.55),
+    lens: S('#27455f', 0.6, 0.08),
     watch: S('#111315', 0.4, 0.4),
   }
 }
 
 // Collects geometry per material, then merges into as few meshes as possible.
-class Kit {
+export class Kit {
   constructor() { this.parts = new Map() }
   add(material, geometry) {
     if (!this.parts.has(material)) this.parts.set(material, [])
@@ -102,7 +108,7 @@ function reticleTexture() {
   return t
 }
 
-function muzzleFlash(scale = 1) {
+export function muzzleFlash(scale = 1) {
   const g = new T.Group()
   const mat = new T.MeshBasicMaterial({ map: glowTexture(), transparent: true, blending: T.AdditiveBlending, depthWrite: false, color: '#ffd28a' })
   const star = new T.MeshBasicMaterial({ map: flashTexture(), transparent: true, blending: T.AdditiveBlending, depthWrite: false, color: '#ffe0a0' })
@@ -121,7 +127,7 @@ function muzzleFlash(scale = 1) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// VX-7 carbine. Local frame: origin at the trigger, -Z toward the muzzle, +Y up, +X right.
+// AR-15 carbine. Local frame: origin at the trigger, -Z toward the muzzle, +Y up, +X right.
 // ---------------------------------------------------------------------------------------------
 export function buildRifle(M, { detail = true } = {}) {
   const root = new T.Group()

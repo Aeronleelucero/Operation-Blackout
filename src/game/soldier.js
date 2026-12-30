@@ -43,6 +43,52 @@ class Part {
 
 const UNIFORM = '#4f5745', UNIFORM_DARK = '#3d4437', SKIN = '#c8987a', BLACK = '#1d2124', GEAR = '#5d5a4c', BOOT = '#2a2622', METAL = '#30353a'
 
+// Silhouettes matter more than detail here: each gun must read from across the yard.
+const WOOD = '#7b4322', OLIVE = '#4a5138'
+function heldGun(id) {
+  const g = new Part(), grip = () => g.box(BLACK, 0.06, -0.14, -0.24, 0.04, 0.12, 0.05, 0.01, [-0.3, 0, 0])
+  switch (id) {
+    case 1: return g
+      .box(METAL, 0.06, -0.09, -0.42, 0.035, 0.045, 0.2, 0.01)
+      .box(BLACK, 0.06, -0.15, -0.35, 0.035, 0.11, 0.05, 0.01, [-0.25, 0, 0])
+    case 2: return g
+      .box(BLACK, 0.06, -0.12, -0.36, 0.03, 0.035, 0.11, 0.01)
+      .box('#aeb6bd', 0.06, -0.115, -0.51, 0.008, 0.035, 0.2, 0)
+    case 3: grip(); return g // FAMAS: carry handle on top, magazine behind the grip
+      .box(BLACK, 0.06, -0.085, -0.22, 0.06, 0.09, 0.5, 0.01)
+      .box(BLACK, 0.06, 0.015, -0.36, 0.03, 0.022, 0.26, 0)
+      .box(BLACK, 0.06, -0.015, -0.24, 0.03, 0.06, 0.03, 0).box(BLACK, 0.06, -0.015, -0.48, 0.03, 0.06, 0.03, 0)
+      .box(METAL, 0.06, -0.075, -0.54, 0.055, 0.06, 0.16, 0.01)
+      .cylZ(METAL, 0.06, -0.075, -0.7, 0.014, 0.18)
+      .box(METAL, 0.06, -0.2, -0.1, 0.035, 0.16, 0.065, 0.005)
+    case 4: grip(); return g // AK-47: wood and a long curved magazine
+      .box(METAL, 0.06, -0.08, -0.34, 0.055, 0.085, 0.3, 0.01)
+      .box(WOOD, 0.06, -0.075, -0.6, 0.06, 0.075, 0.2, 0.01)
+      .cylZ(BLACK, 0.06, -0.075, -0.79, 0.013, 0.2)
+      .box(BLACK, 0.06, -0.045, -0.82, 0.014, 0.06, 0.02, 0)
+      .box(METAL, 0.06, -0.17, -0.42, 0.036, 0.12, 0.07, 0.005, [0.25, 0, 0]).box(METAL, 0.06, -0.26, -0.465, 0.036, 0.11, 0.065, 0.005, [0.6, 0, 0])
+      .box(WOOD, 0.06, -0.1, -0.08, 0.045, 0.1, 0.24, 0.01, [0.12, 0, 0])
+    case 5: grip(); return g // M870: thick barrel over tube, pump
+      .box(METAL, 0.06, -0.075, -0.33, 0.055, 0.085, 0.26, 0.01)
+      .cylZ(METAL, 0.06, -0.058, -0.66, 0.017, 0.42).cylZ(BLACK, 0.06, -0.098, -0.61, 0.017, 0.32)
+      .box(BLACK, 0.06, -0.1, -0.58, 0.058, 0.058, 0.17, 0.015)
+      .box(BLACK, 0.06, -0.1, -0.08, 0.045, 0.11, 0.24, 0.01, [0.12, 0, 0])
+    case 6: grip(); return g // M24: very long, scope, olive stock
+      .box(OLIVE, 0.06, -0.095, -0.4, 0.05, 0.06, 0.46, 0.01)
+      .box(OLIVE, 0.06, -0.09, -0.06, 0.048, 0.12, 0.24, 0.01)
+      .cylZ(METAL, 0.06, -0.06, -0.78, 0.016, 0.56)
+      .cylZ(BLACK, 0.06, 0.015, -0.34, 0.02, 0.26).cylZ(BLACK, 0.06, 0.015, -0.48, 0.031, 0.07).cylZ(BLACK, 0.06, 0.015, -0.2, 0.027, 0.06)
+      .box(BLACK, 0.06, -0.015, -0.34, 0.02, 0.05, 0.1, 0)
+    default: grip(); return g
+      .box(METAL, 0.06, -0.08, -0.36, 0.06, 0.08, 0.36, 0.01)
+      .box(METAL, 0.06, -0.075, -0.6, 0.065, 0.065, 0.2, 0.01)
+      .cylZ(BLACK, 0.06, -0.075, -0.78, 0.014, 0.18)
+      .box(BLACK, 0.06, -0.16, -0.38, 0.045, 0.14, 0.07, 0.01, [0.25, 0, 0])
+      .box(BLACK, 0.06, -0.07, -0.08, 0.05, 0.11, 0.18, 0.01)
+      .box(BLACK, 0.06, -0.015, -0.4, 0.05, 0.05, 0.08, 0.01)
+  }
+}
+
 export function makeSoldier(colorIndex = 0) {
   const team = TEAM_COLORS[colorIndex % TEAM_COLORS.length]
   const material = new T.MeshLambertMaterial({ vertexColors: true, emissive: '#000000' })
@@ -109,16 +155,17 @@ export function makeSoldier(colorIndex = 0) {
     .box(team, 0.255, -0.05, -0.03, 0.14, 0.05, 0.14, 0.01)
     .box(team, -0.255, -0.05, -0.03, 0.14, 0.05, 0.14, 0.01)
   arms.add(ap.mesh(material))
-  const gun = new Part()
-    .box(METAL, 0.06, -0.08, -0.36, 0.06, 0.08, 0.36, 0.01)
-    .box(METAL, 0.06, -0.075, -0.6, 0.065, 0.065, 0.2, 0.01)
-    .cylZ(BLACK, 0.06, -0.075, -0.78, 0.014, 0.18)
-    .box(BLACK, 0.06, -0.16, -0.38, 0.045, 0.14, 0.07, 0.01, [0.25, 0, 0])
-    .box(BLACK, 0.06, -0.14, -0.24, 0.04, 0.12, 0.05, 0.01, [-0.3, 0, 0])
-    .box(BLACK, 0.06, -0.07, -0.08, 0.05, 0.11, 0.18, 0.01)
-    .box(BLACK, 0.06, -0.015, -0.4, 0.05, 0.05, 0.08, 0.01)
-  const gunMesh = gun.mesh(material)
-  arms.add(gunMesh)
+  // What the soldier is holding, by gun id. Built the first time this soldier needs it.
+  const guns = new Map()
+  let held = null
+  function hold(id) {
+    if (held && held === guns.get(id)) return
+    if (held) held.visible = false
+    if (!guns.has(id)) { const m = heldGun(id).mesh(material); arms.add(m); guns.set(id, m) }
+    held = guns.get(id)
+    held.visible = true
+  }
+  hold(0)
 
   const flash = new T.Sprite(new T.SpriteMaterial({ map: glowTexture(), color: '#ffcf7a', blending: T.AdditiveBlending, depthWrite: false, transparent: true }))
   flash.position.set(0.06, -0.075, -0.92)
@@ -162,6 +209,7 @@ export function makeSoldier(colorIndex = 0) {
     root, label, flashAt: -100, color: team,
     hit() { hitT = 0.12 },
     update(p, dt, time, cameraPos) {
+      hold(p.weapon ? p.weapon : p.primary || 0)
       const dead = p.hp <= 0
       if (dead && !wasDead) deadT = 0
       if (!dead && wasDead) spawnT = 0.35

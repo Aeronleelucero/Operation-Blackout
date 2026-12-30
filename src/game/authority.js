@@ -1,7 +1,7 @@
 // Host-authoritative match state. Runs inside a Web Worker on the hosting peer; designed so the
 // same class can later run on a dedicated server (it only consumes commands and emits snapshots).
 import {
-  DT, WEAPONS, PLAYER, SLOTS, makePlayer, resetLife, simulate, spawns, navPoints, pickups, PICKUP, clamp,
+  DT, WEAPONS, gunOf, gunId, damageAt, cleanPrimary, refill, PLAYER, SLOTS, makePlayer, resetLife, simulate, spawns, navPoints, pickups, PICKUP, clamp,
   rayWorld, rayPlayers, eyePosition, forward, capsuleClear, aimYaw, aimPitch,
 } from './world.js'
 import { sanitizeName } from './protocol.js'
@@ -64,10 +64,10 @@ export class Authority {
     return e
   }
 
-  add(id, name, bot = false, level = 'medium') {
+  add(id, name, bot = false, level = 'medium', primary = 0) {
     if (this.players.has(id)) { this.setConnected(id, true); return this.players.get(id) }
     if (this.players.size >= MAX_PLAYERS) return null
-    const p = makePlayer(id, sanitizeName(name), this.colorCursor++)
+    const p = makePlayer(id, sanitizeName(name), this.colorCursor++, primary)
     p.bot = bot
     p.queue = []
     p.budget = 4
@@ -86,6 +86,16 @@ export class Authority {
     const p = this.players.get(id)
     if (p) this.event('leave', { id, name: p.name })
     this.players.delete(id)
+  }
+
+  // Until the first shot can be fired the choice applies at once; during a life it waits for the next.
+  setPrimary(id, primary) {
+    const p = this.players.get(id)
+    if (!p) return
+    p.nextPrimary = cleanPrimary(primary)
+    if (this.phase === 'playing') return
+    p.primary = p.nextPrimary
+    refill(p)
   }
 
   // Reconnect grace: a dropped player stays in the match (frozen, untargetable) until removed.
@@ -237,18 +247,25 @@ export class Authority {
 
   resolveShot(p, ev, viewTime) {
     p.protect = 0
-    const W = WEAPONS[p.weapon]
-    const wall = rayWorld(ev.origin, ev.dir, W.range)
-    const hit = rayPlayers(ev.origin, ev.dir, wall.t, this.targets(p, viewTime))
-    const t = hit.target ? hit.t : wall.t
-    const point = { x: r3(ev.origin.x + ev.dir.x * t), y: r3(ev.origin.y + ev.dir.y * t), z: r3(ev.origin.z + ev.dir.z * t) }
-    const target = hit.target?.ref
-    const blocked = target && target.protect > 0
+    const W = gunOf(p), poses = this.targets(p, viewTime), points = [], hurt = new Map()
+    for (const dir of ev.dirs) {
+      const wall = rayWorld(ev.origin, dir, W.range)
+      const hit = rayPlayers(ev.origin, dir, wall.t, poses)
+      const t = hit.target ? hit.t : wall.t, target = hit.target?.ref
+      points.push({ x: r3(ev.origin.x + dir.x * t), y: r3(ev.origin.y + dir.y * t), z: r3(ev.origin.z + dir.z * t), n: !target && wall.normal ? wall.normal : null, body: !!target })
+      if (!target || target.protect > 0) continue
+      const amount = damageAt(W, hit.part, t), h = hurt.get(target) || { total: 0, best: 0 }
+      h.total += amount
+      if (amount > h.best) { h.best = amount; h.part = hit.part; h.point = points[points.length - 1] }
+      hurt.set(target, h)
+    }
+    // Pellets that land on one player count as a single wound.
+    const wounds = [...hurt].sort((a, b) => b[1].total - a[1].total), main = wounds[0], point = main ? main[1].point : points[0]
     this.event('shot', {
-      id: p.id, w: p.weapon, o: { x: r3(ev.origin.x), y: r3(ev.origin.y), z: r3(ev.origin.z) }, point,
-      n: !target && wall.normal ? wall.normal : null, hit: target && !blocked ? target.id : null, part: target ? hit.part : null,
+      id: p.id, w: gunId(p), o: { x: r3(ev.origin.x), y: r3(ev.origin.y), z: r3(ev.origin.z) }, point: { x: point.x, y: point.y, z: point.z },
+      n: point.n, hit: main ? main[0].id : null, part: main ? main[1].part : null, ...(points.length > 1 ? { pellets: points } : {}),
     })
-    if (target && !blocked) this.damage(target, p, W.damage[hit.part], hit.part)
+    for (const [target, h] of wounds) this.damage(target, p, h.total, h.part)
   }
 
   // Knife: a short fan of rays so a swing that is slightly off-centre still connects.
@@ -287,7 +304,7 @@ export class Authority {
     }
     this.event('kill', {
       id: target.id, by: attacker?.id || null, name: target.name, killer: attacker?.name || 'The Foundry',
-      part, w: attacker ? attacker.weapon : -1, streak: attacker?.streak || 0,
+      part, w: attacker ? gunId(attacker) : -1, streak: attacker?.streak || 0,
     })
     if (attacker && attacker.kills >= KILL_LIMIT) this.end()
   }
@@ -309,7 +326,7 @@ export class Authority {
     if (p.hp <= 0) return
     const ev = simulate(p, cmd, DT)
     if (ev.fired) ev.melee ? this.resolveMelee(p, ev, cmd.viewTime) : this.resolveShot(p, ev, cmd.viewTime)
-    if (ev.reloadStart) this.event('reload', { id: p.id, w: p.weapon })
+    if (ev.reloadStart) this.event('reload', { id: p.id, w: gunId(p) })
     if (p.y < -12) this.damage(p, null, 999, 'body')
   }
 
@@ -320,9 +337,10 @@ export class Authority {
       for (const p of this.players.values()) {
         if (p.hp <= 0 || p.connected === false) continue
         if (Math.hypot(p.x - pk.x, p.z - pk.z) > PICKUP.radius || Math.abs(p.y - pk.y) > 1.6) continue
-        const needs = WEAPONS.some((w, k) => !w.melee && (p.reserve[k] < w.reserve || p.ammo[k] < w.mag))
+        const guns = [0, 1, 2].map(slot => gunOf(p, slot))
+        const needs = guns.some((w, k) => !w.melee && (p.reserve[k] < w.reserve || p.ammo[k] < w.mag))
         if (!needs) continue
-        WEAPONS.forEach((w, k) => { if (!w.melee) p.reserve[k] = Math.max(p.reserve[k], w.reserve) })
+        guns.forEach((w, k) => { if (!w.melee) p.reserve[k] = Math.max(p.reserve[k], w.reserve) })
         st.ready = false
         st.t = PICKUP.respawn
         this.event('pickup', { id: p.id, pickup: i })
@@ -456,7 +474,7 @@ export class Authority {
         x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz, yaw: p.yaw, pitch: p.pitch,
         ground: p.ground, height: p.height, crouched: p.crouched, slide: p.slide, slideCd: p.slideCd, crouchHeld: p.crouchHeld,
         sprinting: p.sprinting, aiming: p.aiming, jumpBuffer: p.jumpBuffer || 0, recoil: p.recoil || 0, recoilYaw: p.recoilYaw || 0,
-        hp: p.hp, armor: p.armor, weapon: p.weapon, ammo: [...p.ammo], reserve: [...p.reserve],
+        hp: p.hp, armor: p.armor, weapon: p.weapon, primary: p.primary, ammo: [...p.ammo], reserve: [...p.reserve],
         reload: p.reload, cooldown: p.cooldown, swap: p.swap, bloom: p.bloom, shots: p.shots, fireHeld: p.fireHeld, seed: p.seed,
         kills: p.kills, deaths: p.deaths, score: p.score, streak: p.streak, protect: p.protect, respawn: p.respawn, ack: p.ack,
         ping: p.bot ? 0 : Math.round(p.rtt || p.ping || 0), connected: p.connected !== false,

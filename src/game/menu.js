@@ -1,6 +1,6 @@
 // Menu screens: which one is showing, keyboard navigation, and the join / lobby / loadout /
 // settings controls. Knows nothing about networking or simulation; main.js wires the callbacks.
-import { WEAPONS } from './world.js'
+import { WEAPONS, PRIMARIES } from './world.js'
 
 const $ = id => document.getElementById(id)
 const store = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
@@ -70,8 +70,8 @@ export class Menu {
   openSettings(from) { this.back = from; this.show('settings') }
   goBack() {
     this.sound.switchBack()
-    if (this.current === 'settings') this.show(this.back)
-    else if (['solo', 'join', 'loadout'].includes(this.current)) { this.fault(null); this.show('main') }
+    if (this.current === 'settings' || this.current === 'loadout') this.show(this.back)
+    else if (['solo', 'join'].includes(this.current)) { this.fault(null); this.show('main') }
   }
 
   // ------------------------------------------------------------------------------ keyboard
@@ -129,7 +129,9 @@ export class Menu {
     for (const b of levels) b.onclick = () => { this.settings.botLevel = b.value; store('ob-bots', b.value); mark(b.value); this.onSolo?.(b.value) }
     $('practiceBtn').onclick = () => this.show('solo')
     $('navJoin').onclick = () => this.show('join')
-    $('navLoadout').onclick = () => this.show('loadout')
+    $('navLoadout').onclick = () => this.openLoadout('main')
+    $('lobbyLoadout').onclick = () => this.openLoadout('lobby')
+    $('pauseLoadout').onclick = () => this.openLoadout('pause')
     $('navSettings').onclick = () => this.openSettings('main')
     $('pauseSettings').onclick = () => this.openSettings('pause')
     $('name').onchange = e => store('ob-name', e.target.value)
@@ -235,39 +237,72 @@ export class Menu {
   }
 
   // ------------------------------------------------------------------------------ loadout
+  // Focusing a gun shows it; pressing it equips it.
   loadout() {
-    const tabs = $('weaponTabs'), stats = $('weaponStats')
-    const pick = i => {
-      const W = WEAPONS[i]
-      ;[...tabs.children].forEach((t, k) => { t.setAttribute('aria-selected', k === i); t.tabIndex = k === i ? 0 : -1 })
-      const max = part => Math.max(...WEAPONS.map(w => w.damage[part]))
+    const stats = $('weaponStats'), best = key => Math.max(...WEAPONS.map(key)), total = (W, part) => W.damage[part] * (W.pellets || 1)
+    const buttons = new Map()
+    let shown = -1
+    const inspect = id => {
+      if (id === shown) return
+      shown = id
+      const W = WEAPONS[id], per = W.pellets ? W.pellets + ' × ' : ''
+      const bar = (label, part) => [label, per + W.damage[part], Math.min(1, total(W, part) / 150)]
       const rows = [
-        ['Damage, head', W.damage.head, max('head')], ['Damage, body', W.damage.body, max('body')], ['Damage, legs', W.damage.legs, max('legs')],
-        ['Fire rate', Math.round(60 / W.interval) + (W.melee ? ' swings/min' : ' rounds/min')],
-        ...(W.melee ? [] : [['Magazine', W.mag], ['Reserve', W.reserve], ['Reload', W.reload + ' s'], ['Trigger', W.auto ? 'Automatic' : 'Semi-automatic'], ['Aim zoom', W.adsZoom + '×']]),
-        ['Range', W.range + ' m'],
+        bar('Damage, head', 'head'), bar('Damage, body', 'body'), bar('Damage, legs', 'legs'),
+        ['Fire rate', Math.round(60 / W.interval) + (W.melee ? ' swings/min' : ' rounds/min'), (1 / W.interval) / best(w => 1 / w.interval)],
+        ...(W.melee ? [] : [
+          ['Magazine', W.mag], ['Reserve', W.reserve], ['Reload', W.reload + (W.shells ? ' s per shell' : ' s')],
+          ['Trigger', W.auto ? 'Automatic' : W.scope ? 'Bolt action' : W.pellets ? 'Pump action' : 'Semi-automatic'], ['Aim zoom', W.adsZoom + '×' + (W.scope ? ' scope' : '')],
+        ]),
+        ['Range', W.falloff ? 'Best under ' + W.falloff[0] + ' m' : W.range + ' m'],
       ]
-      const dl = document.createElement('dl')
-      for (const [k, v, top] of rows) {
+      const title = document.createElement('h3'), dl = document.createElement('dl')
+      title.textContent = W.name
+      for (const [k, v, share] of rows) {
         const d = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd')
         dt.textContent = k; dd.textContent = v
         d.append(dt, dd)
-        if (top) { const bar = document.createElement('i'); bar.style.setProperty('--v', v / top); d.append(bar); d.className = 'barred' }
+        if (share !== undefined) { const i = document.createElement('i'); i.style.setProperty('--v', share); d.append(i); d.className = 'barred' }
         dl.append(d)
       }
-      stats.replaceChildren(dl)
-      this.onWeapon(i)
+      stats.replaceChildren(title, dl)
+      this.onWeapon(id)
     }
-    WEAPONS.forEach((W, i) => {
-      const b = document.createElement('button'), n = document.createElement('i'), [tag, ...kind] = W.name.split(' '), s = document.createElement('span'), small = document.createElement('small')
-      b.setAttribute('role', 'tab')
-      n.textContent = i + 1; s.textContent = tag; small.textContent = kind.join(' ')
-      b.append(n, s, small)
-      b.onclick = () => pick(i)
-      if (!i) b.dataset.autofocus = ''
-      tabs.append(b)
-    })
-    pick(0)
+    const paint = () => { for (const [id, b] of buttons) if (PRIMARIES.includes(id)) {
+      const on = id === this.settings.primary
+      b.setAttribute('aria-checked', on); b.toggleAttribute('data-autofocus', on); b.lastElementChild.textContent = on ? 'Equipped' : b.dataset.kind
+    } }
+    const row = (id, equip) => {
+      const [tag, ...kind] = WEAPONS[id].name.split(' '), b = document.createElement('button'), name = document.createElement('span'), small = document.createElement('small')
+      name.textContent = tag; small.textContent = b.dataset.kind = kind.join(' ').toLowerCase()
+      b.append(name, small)
+      if (equip) b.setAttribute('role', 'radio')
+      b.onclick = () => {
+        inspect(id)
+        if (!equip || id === this.settings.primary) return
+        this.settings.primary = id
+        store('ob-primary', id)
+        paint()
+        this.onEquip?.(id)
+      }
+      b.addEventListener('focus', () => { this.sound.switchTick(); inspect(id) })
+      b.addEventListener('pointermove', () => { if (document.activeElement !== b) b.focus({ preventScroll: true }) })
+      buttons.set(id, b)
+      return b
+    }
+    $('primaries').replaceChildren(...PRIMARIES.map(id => row(id, true)))
+    $('carried').replaceChildren(row(1), row(2))
+    paint()
+    inspect(this.settings.primary)
+    this.showEquipped = () => inspect(this.settings.primary)
+  }
+  openLoadout(from) {
+    this.back = from
+    $('menu').dataset.from = from
+    $('loadoutNote').textContent = from === 'pause' ? 'A new gun arrives with your next respawn.' : 'Pick one gun for your next match.'
+    this.showEquipped()
+    this.focusMemory.loadout = null
+    this.show('loadout')
   }
 
   // ------------------------------------------------------------------------------ settings

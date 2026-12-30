@@ -401,3 +401,75 @@ test('bots need time to react and do not see behind themselves', () => {
   assert.equal(b.ai.target, me, 'being shot gives the shooter away')
   assert.equal(new Authority().add('x', 'X', true, 'constructor').level, 'medium')
 })
+
+test('loadout: a new primary waits for the next life, then brings its own ammunition', () => {
+  const { a, p } = duel()
+  a.setPrimary('host', 6)
+  assert.equal(p.primary, 0, 'no swap in the middle of a life')
+  a.respawn(p)
+  assert.equal(p.primary, 6); assert.deepEqual(p.ammo, [5, 12, 0]); assert.equal(p.reserve[0], 25)
+  a.setPrimary('host', 99); a.respawn(p)
+  assert.equal(p.primary, 0, 'unknown guns fall back to the default')
+  const lobby = new Authority(), q = lobby.add('q', 'Q', false, undefined, 4)
+  assert.equal(q.primary, 4)
+  lobby.setPrimary('q', 5)
+  assert.equal(q.primary, 5, 'immediate in the lobby'); assert.equal(q.ammo[0], 6)
+})
+
+test('loadout: shotgun pellets count as one wound, fade with distance, and reload shell by shell', () => {
+  const blast = z => {
+    const { p, q, send, a } = duel()
+    p.primary = 5; p.ammo[0] = 6; p.reserve[0] = 30
+    Object.assign(q, { z: p.z - z, armor: 0, hp: 1000 })
+    a.events.length = 0
+    send('host', { yaw: 0, pitch: -0.4 / z, aim: true, fire: true })
+    const shots = a.events.filter(e => e.type === 'shot'), wounds = a.events.filter(e => e.type === 'damage')
+    assert.equal(shots.length, 1); assert.equal(shots[0].pellets.length, 9); assert.ok(wounds.length <= 1)
+    return 1000 - q.hp
+  }
+  const avg = z => Array.from({ length: 10 }, () => blast(z)).reduce((x, y) => x + y) / 10
+  const close = avg(3), far = avg(18)
+  assert.ok(close > 110, `close ${close}`); assert.ok(far < close / 3, `far ${far}`)
+  const p = makePlayer('a', 'A', 0, 5)
+  p.ammo[0] = 3
+  simulate(p, { reload: true }, DT); run(p, {}, 32)
+  assert.equal(p.ammo[0], 4); assert.ok(p.reload > 0, 'keeps loading')
+  simulate(p, {}, DT)
+  assert.ok(simulate(p, { fire: true }, DT).fired, 'firing interrupts the reload')
+})
+
+test('loadout: sniper drops a full-health player with a headshot, not a body shot, and is slow and wild from the hip', () => {
+  const { p, q, send } = duel()
+  p.primary = 6; p.ammo[0] = 5
+  const eyeY = p.y + p.height - PLAYER.eye
+  send('host', { yaw: 0, pitch: Math.atan2(q.y + 1.1 - eyeY, 6), aim: true, fire: true })
+  assert.ok(q.hp > 0 && q.hp < 35, `body leaves ${q.hp}`)
+  q.hp = 100; q.armor = 50
+  for (let i = 0; i < 60; i++) send('host', { yaw: 0, aim: true, fire: i % 2 === 0 })
+  assert.equal(q.hp, 100, 'bolt still cycling')
+  for (let i = 0; i < 60; i++) send('host', {})
+  send('host', { yaw: 0, pitch: Math.atan2(q.y + 1.62 - eyeY, 6), aim: true, fire: true })
+  assert.equal(q.hp, 0)
+  assert.ok(WEAPONS[6].spread.hip > WEAPONS[0].spread.hip * 2)
+})
+
+test('an empty gun reloads by itself; the sniper leaves its scope to work the bolt', () => {
+  for (const primary of [0, 3, 4, 5, 6]) {
+    const p = makePlayer('a', 'A', 0, primary)
+    p.ammo[0] = 1
+    assert.ok(simulate(p, { fire: true }, DT).fired)
+    let started = false
+    for (let i = 0; i < 90 && !started; i++) started = simulate(p, {}, DT).reloadStart
+    assert.ok(started, `gun ${primary} starts reloading with no key pressed`)
+    run(p, {}, 240)
+    assert.ok(p.ammo[0] > 1, `gun ${primary} reloaded`)
+  }
+  const p = makePlayer('a', 'A', 0, 6)
+  simulate(p, { aim: true }, DT); assert.equal(p.aiming, true)
+  assert.ok(simulate(p, { aim: true, fire: true }, DT).fired)
+  run(p, { aim: true }, 30); assert.equal(p.aiming, false, 'off the scope while cycling')
+  while (p.cooldown > 0) simulate(p, { aim: true }, DT)
+  assert.equal(p.aiming, true, 'back on it before the next shot')
+  const dry = makePlayer('a', 'A'); dry.ammo[0] = dry.reserve[0] = 0
+  assert.equal(simulate(dry, {}, DT).reloadStart, false, 'nothing to load')
+})

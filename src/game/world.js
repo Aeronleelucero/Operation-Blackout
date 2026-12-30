@@ -12,9 +12,11 @@ export const MOVE = {
   maxSpeed: 20,
 }
 
+// Indexed by gun id, which is what events carry on the wire. 0-2 are the default gun of each slot;
+// the rest are alternative primaries. A player's `weapon` is a slot, `primary` the gun in slot 0.
 export const WEAPONS = [
   {
-    id: 'rifle', name: 'VX-7 CARBINE', caliber: '5.56', mag: 30, reserve: 120, interval: 0.1, auto: true, reload: 2.1,
+    id: 'ar15', name: 'AR-15 CARBINE', caliber: '5.56', mag: 30, reserve: 120, interval: 0.1, auto: true, reload: 2.1,
     damage: { head: 68, body: 27, legs: 21 }, range: 160,
     spread: { hip: 0.026, ads: 0.0012, move: 0.0024, air: 0.055 }, bloom: 0.0055, bloomMax: 0.028, bloomRecover: 0.09,
     kick: 0.0105, adsZoom: 1.45, adsSens: 0.62,
@@ -31,8 +33,43 @@ export const WEAPONS = [
     spread: { hip: 0, ads: 0, move: 0, air: 0 }, bloom: 0, bloomMax: 0, bloomRecover: 1,
     kick: 0, adsZoom: 1, adsSens: 1,
   },
+  {
+    id: 'famas', name: 'FAMAS BULLPUP', caliber: '5.56', mag: 25, reserve: 125, interval: 0.066, auto: true, reload: 2.4,
+    damage: { head: 52, body: 21, legs: 16 }, range: 130,
+    spread: { hip: 0.024, ads: 0.0022, move: 0.0022, air: 0.055 }, bloom: 0.0052, bloomMax: 0.034, bloomRecover: 0.09,
+    kick: 0.0088, adsZoom: 1.35, adsSens: 0.66,
+  },
+  {
+    id: 'ak47', name: 'AK-47 RIFLE', caliber: '7.62', mag: 30, reserve: 90, interval: 0.115, auto: true, reload: 2.4,
+    damage: { head: 90, body: 34, legs: 26 }, range: 160,
+    spread: { hip: 0.031, ads: 0.0026, move: 0.003, air: 0.06 }, bloom: 0.0085, bloomMax: 0.04, bloomRecover: 0.085,
+    kick: 0.0165, adsZoom: 1.35, adsSens: 0.66,
+  },
+  {
+    // Damage is per pellet. `falloff`: full damage up to [0] m, dropping to a factor of [2] at [1] m.
+    // `shells`: `reload` is the time per shell, and firing interrupts it.
+    id: 'shotgun', name: 'M870 SHOTGUN', caliber: '12 gauge', mag: 6, reserve: 30, interval: 0.85, auto: false, reload: 0.5, shells: true,
+    pellets: 9, falloff: [5, 20, 0.22], damage: { head: 22, body: 16, legs: 12 }, range: 45,
+    spread: { hip: 0.052, ads: 0.038, move: 0.0012, air: 0.02 }, bloom: 0, bloomMax: 0, bloomRecover: 1,
+    kick: 0.045, adsZoom: 1.15, adsSens: 0.82,
+  },
+  {
+    id: 'sniper', name: 'M24 SNIPER', caliber: '7.62', mag: 5, reserve: 25, interval: 1.25, auto: false, reload: 2.9, scope: true,
+    damage: { head: 260, body: 118, legs: 78 }, range: 200,
+    spread: { hip: 0.075, ads: 0.0002, move: 0.004, air: 0.09 }, bloom: 0, bloomMax: 0, bloomRecover: 1,
+    kick: 0.05, adsZoom: 4, adsSens: 0.24,
+  },
 ]
-export const SLOTS = WEAPONS.length
+export const SLOTS = 3
+export const PRIMARIES = [0, 3, 4, 5, 6]
+export const cleanPrimary = v => (PRIMARIES.includes(v) ? v : 0)
+export const gunId = (p, slot = p.weapon) => (slot === 0 ? p.primary || 0 : slot)
+export const gunOf = (p, slot = p.weapon) => WEAPONS[gunId(p, slot)] || WEAPONS[0]
+export const damageAt = (W, part, dist) => {
+  if (!W.falloff) return W.damage[part]
+  const [near, far, least] = W.falloff
+  return W.damage[part] * (1 - (1 - least) * Math.max(0, Math.min(1, (dist - near) / (far - near))))
+}
 export const MAX_RECOIL = 0.22
 
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
@@ -193,7 +230,7 @@ both(s => {
   // East lane and east alley.
   crate(s, 24, -16, 1.4); crate(s, 22.7, -16.3, 1.1)
   barrier(s, 38, -18, 0.7, 4)
-  crate(s, 40.5, -33, 1.4); crate(s, 41.6, -31.8, 1.2); barrel(s, 39, -38.5)
+  crate(s, 40.5, -33, 1.4); crate(s, 41.85, -31.8, 1.2); barrel(s, 39, -38.5)
 
   pickup(s, -33, 0, -31); pickup(s, 29, 5.6, -31); pickup(s, 6, 0, -33); pickup(s, -39, 0, -10)
 
@@ -364,7 +401,7 @@ export function forward(yaw, pitch) {
 export const eyePosition = p => ({ x: p.x, y: p.y + p.height - PLAYER.eye, z: p.z })
 
 export function currentSpread(p) {
-  const W = WEAPONS[p.weapon]
+  const W = gunOf(p)
   const speed = Math.hypot(p.vx, p.vz)
   let s = p.aiming ? W.spread.ads : W.spread.hip
   s += speed * W.spread.move * (p.aiming ? 0.35 : 1)
@@ -378,15 +415,16 @@ export function currentSpread(p) {
 // cannot remove it: the host computes the same offsets from the same shot counter).
 export const aimYaw = p => p.yaw + (p.recoilYaw || 0)
 export const aimPitch = p => clamp(p.pitch + (p.recoil || 0), -1.5, 1.5)
-export function shotDirection(p) {
+// `pellet` picks a different, equally deterministic spread sample from the same shot.
+export function shotDirection(p, pellet = 0) {
   const yaw = aimYaw(p), pitch = aimPitch(p)
   const f = forward(yaw, pitch)
-  if (WEAPONS[p.weapon].melee) return f
+  if (gunOf(p).melee) return f
   const right = { x: Math.cos(yaw), y: 0, z: -Math.sin(yaw) }
   const up = { x: right.y * f.z - right.z * f.y, y: right.z * f.x - right.x * f.z, z: right.x * f.y - right.y * f.x }
   const spread = currentSpread(p)
-  const a = hash(p.seed * 7919 + p.shots * 2) * Math.PI * 2
-  const m = Math.sqrt(hash(p.seed * 7919 + p.shots * 2 + 1)) * spread
+  const a = hash(p.seed * 7919 + p.shots * 2 + pellet * 7907) * Math.PI * 2
+  const m = Math.sqrt(hash(p.seed * 7919 + p.shots * 2 + 1 + pellet * 7907)) * spread
   const d = {
     x: f.x + (right.x * Math.cos(a) + up.x * Math.sin(a)) * m,
     y: f.y + (right.y * Math.cos(a) + up.y * Math.sin(a)) * m,
@@ -399,13 +437,17 @@ export function shotDirection(p) {
 // ---------------------------------------------------------------------------------------------
 // Players
 // ---------------------------------------------------------------------------------------------
-export function makePlayer(id, name, index = 0) {
+const fullAmmo = (p, key) => [0, 1, 2].map(slot => gunOf(p, slot)[key])
+export function refill(p) { p.ammo = fullAmmo(p, 'mag'); p.reserve = fullAmmo(p, 'reserve') }
+
+export function makePlayer(id, name, index = 0, primary = 0) {
+  primary = cleanPrimary(primary)
   const s = spawns[index % spawns.length]
   return {
     id, name, x: s[0], y: s[1], z: s[2], vx: 0, vy: 0, vz: 0, yaw: Math.atan2(s[0], s[2]), pitch: 0,
     ground: true, height: PLAYER.height, crouched: false, slide: 0, slideCd: 0, crouchHeld: false,
     sprinting: false, aiming: false, jumpBuffer: 0, recoil: 0, recoilYaw: 0,
-    hp: 100, armor: 50, weapon: 0, ammo: WEAPONS.map(w => w.mag), reserve: WEAPONS.map(w => w.reserve),
+    hp: 100, armor: 50, weapon: 0, primary, ammo: fullAmmo({ primary }, 'mag'), reserve: fullAmmo({ primary }, 'reserve'),
     reload: 0, cooldown: 0, swap: 0, bloom: 0, shots: 0, fireHeld: false, seed: (index * 977 + 13) % 100000,
     kills: 0, deaths: 0, score: 0, streak: 0, protect: 3, respawn: 0, color: index % 12, ack: 0, ping: 0,
   }
@@ -415,7 +457,8 @@ export function makePlayer(id, name, index = 0) {
 // weapon timers, recoil and loadout. (shots/seed are kept: they only feed deterministic spread.)
 export function resetLife(p) {
   p.hp = 100; p.armor = 50; p.weapon = 0
-  p.ammo = WEAPONS.map(w => w.mag); p.reserve = WEAPONS.map(w => w.reserve)
+  p.primary = cleanPrimary(p.nextPrimary ?? p.primary) // a loadout change takes effect with the new life
+  refill(p)
   p.reload = p.cooldown = p.swap = p.bloom = 0
   p.recoil = p.recoilYaw = 0
   p.vx = p.vy = p.vz = 0
@@ -502,7 +545,7 @@ export function simulate(p, cmd, dt = DT, frozen = false) {
   p.swap = Math.max(0, p.swap - dt)
   const slot = Number.isInteger(cmd.slot) && cmd.slot >= 0 && cmd.slot < SLOTS ? cmd.slot : 0
   if (slot !== p.weapon) { p.weapon = slot; p.swap = slot === 2 ? 0.25 : 0.42; p.reload = 0; ev.swapped = true }
-  const W = WEAPONS[p.weapon], i = p.weapon
+  const W = gunOf(p), i = p.weapon
   p.bloom = Math.max(0, p.bloom - dt * W.bloomRecover)
   if (p.cooldown <= 0) { const k = Math.exp(-6.5 * dt); p.recoil = (p.recoil || 0) * k; p.recoilYaw = (p.recoilYaw || 0) * k }
   if (W.melee) {
@@ -513,18 +556,24 @@ export function simulate(p, cmd, dt = DT, frozen = false) {
     if (swing) { p.cooldown = W.interval; ev.fired = true; ev.melee = true; ev.origin = eyePosition(p); ev.dir = shotDirection(p) }
     return ev
   }
+  // A tube magazine can be fired half loaded: the trigger stops the reload.
+  if (W.shells && p.reload > 0 && cmd.fire && !p.fireHeld && p.ammo[i] > 0) p.reload = 0
   if (p.reload > 0) {
     p.reload -= dt
     if (p.reload <= 0) {
       p.reload = 0
-      const take = Math.min(W.mag - p.ammo[i], p.reserve[i])
+      const take = Math.min(W.shells ? 1 : W.mag, W.mag - p.ammo[i], p.reserve[i])
       p.ammo[i] += take; p.reserve[i] -= take; ev.reloaded = true
       p.ammo[i] = clamp(p.ammo[i], 0, W.mag); p.reserve[i] = Math.max(0, p.reserve[i])
+      if (W.shells && p.ammo[i] < W.mag && p.reserve[i] > 0) { p.reload = W.reload; ev.reloadStart = true }
     }
-  } else if (cmd.reload && p.ammo[i] < W.mag && p.reserve[i] > 0 && p.swap <= 0) {
+  // An empty gun reloads by itself once its last shot has cycled.
+  } else if ((cmd.reload || (p.ammo[i] === 0 && p.cooldown <= 0)) && p.ammo[i] < W.mag && p.reserve[i] > 0 && p.swap <= 0) {
     p.reload = W.reload; ev.reloadStart = true
   }
-  p.aiming = !!cmd.aim && p.reload <= 0 && p.swap <= 0 && !p.sprinting
+  // Working the bolt takes the eye off the scope; holding aim brings it back for the next shot.
+  const bolting = !!W.scope && p.cooldown > 0.2 && p.cooldown < W.interval - 0.18
+  p.aiming = !!cmd.aim && p.reload <= 0 && p.swap <= 0 && !p.sprinting && !bolting
   const trigger = cmd.fire && (W.auto || !p.fireHeld)
   const edge = cmd.fire && !p.fireHeld
   p.fireHeld = !!cmd.fire
@@ -532,6 +581,8 @@ export function simulate(p, cmd, dt = DT, frozen = false) {
     if (p.ammo[i] > 0) {
       p.ammo[i]--; p.cooldown = W.interval; p.shots++
       ev.fired = true; ev.origin = eyePosition(p); ev.dir = shotDirection(p)
+      ev.dirs = [ev.dir]
+      for (let n = 1; n < (W.pellets || 1); n++) ev.dirs.push(shotDirection(p, n))
       p.bloom = Math.min(W.bloomMax, p.bloom + W.bloom)
       // Recoil applies after the shot it belongs to: the next bullet climbs.
       p.recoil = Math.min(MAX_RECOIL, (p.recoil || 0) + W.kick * (p.aiming ? 0.6 : 1))

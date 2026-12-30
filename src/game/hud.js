@@ -1,6 +1,6 @@
 // In-match HUD. Element references are cached and every write is compared with the last value, so a
 // frame in which nothing changed touches no DOM. Movement uses transforms only (no layout).
-import { WEAPONS } from './world.js'
+import { WEAPONS, gunOf } from './world.js'
 import { RESPAWN_SECONDS } from './authority.js'
 
 const $ = id => document.getElementById(id)
@@ -15,7 +15,7 @@ const setHidden = (el, on) => { if (el.hidden !== on) el.hidden = on }
 
 const el = {}
 for (const id of ['timer', 'matchBar', 'modeSub', 'myScore', 'leadScore', 'leadLabel', 'telemetryText', 'pingDot', 'health', 'healthFill', 'armor', 'armorFill', 'vitals',
-  'ammo', 'reserve', 'ammoPlate', 'ammoState', 'ammoStateText', 'weaponName', 'fireMode', 'reloadFill', 'slot0', 'slot1', 'slot2', 'slotAmmo0', 'slotAmmo1',
+  'ammo', 'reserve', 'ammoPlate', 'ammoState', 'ammoStateText', 'weaponName', 'fireMode', 'reloadFill', 'slot0', 'slot1', 'slot2', 'slotAmmo0', 'slotName0', 'scope', 'slotAmmo1',
   'death', 'deathVerb', 'deathBy', 'deathHow', 'deathTimer', 'deathFill', 'spectating', 'spawnShield', 'crosshair', 'hitmarker', 'damage', 'dmgDirs', 'notice', 'elim', 'killFeed', 'chatLog', 'hud']) el[id] = $(id)
 const ch = ['ch-l', 'ch-r', 'ch-t', 'ch-b'].map(c => el.crosshair.querySelector('.' + c))
 // Incoming damage: one marker per shooter. `level` is the drawn opacity and eases toward its target.
@@ -85,7 +85,7 @@ export function chat(name, text, system = false) {
 }
 
 // ------------------------------------------------------------------------------ every frame
-export function frame({ now, me, yaw, gap, aim, playing }) {
+export function frame({ now, me, yaw, gap, aim, playing, scoped }) {
   const dt = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000))
   lastFrame = now
   // Full strength on the frame of the hit, then a short fade instead of a cut.
@@ -94,6 +94,7 @@ export function frame({ now, me, yaw, gap, aim, playing }) {
   damageLevel = ease(damageLevel, redness, redness > damageLevel ? 28 : 5, dt)
   setStyle(el.damage, 'opacity', damageLevel.toFixed(2))
   if (noticeUntil && now > noticeUntil) { noticeUntil = 0; setText(el.notice, '') }
+  setHidden(el.scope, !scoped)
   if (!playing || !me) return
   setStyle(el.crosshair, 'opacity', me.hp <= 0 ? '0' : Math.max(0, 1 - aim * 1.6).toFixed(2))
   const g = Math.round(gap)
@@ -121,7 +122,7 @@ export function frame({ now, me, yaw, gap, aim, playing }) {
   setStyle(el.armorFill, 'transform', `scaleX(${armor / 50})`)
   setClass(el.hud, 'failing', hp > 0 && hp <= 30)
 
-  const W = WEAPONS[me.weapon], ammo = me.ammo[me.weapon], reserve = me.reserve[me.weapon]
+  const W = gunOf(me), ammo = me.ammo[me.weapon], reserve = me.reserve[me.weapon]
   const reloading = me.reload > 0 && W.reload > 0
   const low = !W.melee && !reloading && ammo <= Math.ceil(W.mag * 0.2)
   setText(el.ammo, W.melee ? 'KX-3' : ammo)
@@ -129,10 +130,11 @@ export function frame({ now, me, yaw, gap, aim, playing }) {
   setClass(el.ammoPlate, 'melee', !!W.melee)
   setClass(el.ammoPlate, 'low', low)
   setClass(el.ammoPlate, 'reloading', reloading)
-  setText(el.ammoStateText, reloading ? 'Reloading' : !low ? '' : ammo + reserve === 0 ? 'No ammo' : reserve === 0 ? 'Last rounds' : ammo === 0 ? 'Empty, press R' : 'Low ammo, press R')
+  setText(el.ammoStateText, reloading ? 'Reloading' : !low ? '' : ammo + reserve === 0 ? 'No ammo' : reserve === 0 ? 'Last rounds' : ammo === 0 ? 'Empty' : 'Low ammo, press R')
   setStyle(el.reloadFill, 'transform', `scaleX(${reloading ? (1 - me.reload / W.reload).toFixed(3) : 0})`)
+  setText(el.slotName0, gunOf(me, 0).name.split(' ')[0])
   setText(el.weaponName, W.name)
-  setText(el.fireMode, W.melee ? 'Melee' : (W.auto ? 'Auto ' : 'Semi ') + W.caliber)
+  setText(el.fireMode, W.melee ? 'Melee' : (W.auto ? 'Auto ' : W.scope ? 'Bolt ' : W.pellets ? 'Pump ' : 'Semi ') + W.caliber)
   for (let i = 0; i < 3; i++) setClass(el['slot' + i], 'active', me.weapon === i)
   for (let i = 0; i < 2; i++) setText(el['slotAmmo' + i], me.ammo[i] + me.reserve[i] === 0 ? 'Empty' : me.ammo[i])
 }

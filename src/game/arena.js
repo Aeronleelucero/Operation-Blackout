@@ -67,17 +67,17 @@ function skyDome() {
   return mesh
 }
 
-function rampGeometry(r) {
+export function rampGeometry(r) {
   const { w, d, h } = r, hw = w / 2, hd = d / 2
-  // Local: climb along +Z, high end at +Z.
+  // Local: climb along +Z, high end at +Z. Wound counter-clockwise seen from outside.
   const v = [
     // top
-    -hw, 0, -hd, hw, 0, -hd, hw, h, hd, -hw, 0, -hd, hw, h, hd, -hw, h, hd,
+    -hw, 0, -hd, hw, h, hd, hw, 0, -hd, -hw, 0, -hd, -hw, h, hd, hw, h, hd,
     // back (vertical at high end)
-    -hw, 0, hd, -hw, h, hd, hw, h, hd, -hw, 0, hd, hw, h, hd, hw, 0, hd,
+    -hw, 0, hd, hw, h, hd, -hw, h, hd, -hw, 0, hd, hw, 0, hd, hw, h, hd,
     // sides
-    hw, 0, -hd, hw, 0, hd, hw, h, hd,
-    -hw, 0, -hd, -hw, h, hd, -hw, 0, hd,
+    hw, 0, -hd, hw, h, hd, hw, 0, hd,
+    -hw, 0, -hd, -hw, 0, hd, -hw, h, hd,
   ]
   const g = new T.BufferGeometry()
   g.setAttribute('position', new T.Float32BufferAttribute(v, 3))
@@ -225,8 +225,25 @@ export function buildArena(scene, quality = 'auto') {
   }
   for (const r of ramps) B.add(M.ramp, rampGeometry(r))
 
+  // Painted signs: [text, x, y, z, rotation, width, height, colour], each placed on a clear stretch of wall.
+  const SIGNS = [1, -1].flatMap(s => {
+    const turn = s > 0 ? 0 : Math.PI
+    return [
+      ['FOUNDRY 09', s * -3.25, 6.0, s * -43.97, turn, 10, 3.1, '#2a3640'],
+      [s > 0 ? 'A' : 'B', s * -24.6, 4.0, s * -26.98, turn, 2.2, 2.2, '#2a3640'],
+      ['BLACKOUT', s * 24.97, 4.0, s * -30.4, s * -Math.PI / 2, 5.2, 1.9, '#8a3a3f'],
+      ['FREIGHT 02', 0, 3.25, s * 1.27, turn, 4.4, 1.3, '#e5d6cc'],
+      ['OFFICE', s * -14.05, 2.75, s * -11.98, turn, 3.2, 0.95, '#2a3640'],
+    ]
+  })
+  // No window behind a sign or a ramp.
+  const covered = (x, z, w) => SIGNS.some(([, sx, , sz, r, sw]) => {
+    const alongX = Math.abs(Math.sin(r)) < 0.5
+    return alongX ? Math.abs(z - sz) < 0.2 && Math.abs(x - sx) < (sw + w) / 2 : Math.abs(x - sx) < 0.2 && Math.abs(z - sz) < (sw + w) / 2
+  }) || ramps.some(r => Math.abs(z - r.z) < (r.axis === 'z' ? r.d : r.w) / 2 + 0.2 && Math.abs(x - r.x) < (r.axis === 'z' ? r.w : r.d) / 2 + 0.2)
+
   // Windows on the solid towers and high on the compound walls.
-  const windowQuad = (x, y, z, w, h, rotY) => B.add(M.window, new T.PlaneGeometry(w, h).rotateY(rotY).translate(x, y, z))
+  const windowQuad = (x, y, z, w, h, rotY) => { if (!covered(x, z, w)) B.add(M.window, new T.PlaneGeometry(w, h).rotateY(rotY).translate(x, y, z)) }
   for (const b of boxes) {
     if (b.kind === 'block' && b.h > 5) {
       for (const y of [3.4]) {
@@ -259,8 +276,10 @@ export function buildArena(scene, quality = 'auto') {
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
   for (let i = 0; i < 46; i++) {
     const a = (i / 46) * Math.PI * 2 + rnd() * 0.06
-    const dist = 62 + rnd() * 40
+    let dist = 62 + rnd() * 40
     const w = 10 + rnd() * 16, d = 10 + rnd() * 16, h = 12 + rnd() * 34
+    // Keep every building outside the compound walls.
+    while (Math.abs(Math.sin(a) * dist) - w / 2 < 47 && Math.abs(Math.cos(a) * dist) - d / 2 < 47) dist += 1
     const x = Math.sin(a) * dist, z = Math.cos(a) * dist
     const g = worldUV(new T.BoxGeometry(w, h, d).translate(x, h / 2, z), 8)
     B.add(M.skyline, g)
@@ -271,21 +290,11 @@ export function buildArena(scene, quality = 'auto') {
   B.build(arena)
 
   // Painted signage (transparent, not batched).
-  const sign = (text, x, y, z, rotY, w, h, color = '#2a3640') => {
+  for (const [text, x, y, z, rotY, w, h, color] of SIGNS) {
     const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshLambertMaterial({ map: tex.textTexture(text, { color }), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }))
     m.position.set(x, y, z); m.rotation.y = rotY
     arena.add(m)
   }
-  sign('FOUNDRY 09', 0, 6.0, -43.97, 0, 10, 3.1)
-  sign('FOUNDRY 09', 0, 6.0, 43.97, Math.PI, 10, 3.1)
-  sign('A', -24.6, 4.0, -26.98, 0, 2.2, 2.2, '#2a3640')
-  sign('B', 24.6, 4.0, 26.98, Math.PI, 2.2, 2.2, '#2a3640')
-  sign('BLACKOUT', 31, 4.4, -26.98, 0, 7, 2.1, '#8a3a3f')
-  sign('BLACKOUT', -31, 4.4, 26.98, Math.PI, 7, 2.1, '#8a3a3f')
-  sign('FREIGHT 02', 0, 3.25, 1.27, 0, 4.4, 1.3, '#e5d6cc')
-  sign('FREIGHT 02', 0, 3.25, -1.27, Math.PI, 4.4, 1.3, '#e5d6cc')
-  sign('OFFICE', -12, 2.5, -11.98, 0, 3.4, 1, '#eae4d8')
-  sign('OFFICE', 12, 2.5, 11.98, Math.PI, 3.4, 1, '#eae4d8')
 
   // Clouds: chunky flat-shaded blocks far away.
   const cloudMat = new T.MeshBasicMaterial({ color: '#ffffff', fog: false })

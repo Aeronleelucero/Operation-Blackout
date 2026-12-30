@@ -7,13 +7,14 @@
 <meta name="description" content="Operation: Blackout — a fast browser multiplayer FPS. Host a room, share the code, fight in the Foundry.">
 <title>Operation: Blackout / Foundry</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpath fill=%22%230b111b%22 d=%22M0 0h32v32H0z%22/%3E%3Cpath fill=%22%23ffab2e%22 d=%22M6 5h20v14H6z%22/%3E%3Cpath fill=%22%2393383d%22 d=%22M6 22h20v5H6z%22/%3E%3C/svg%3E">
-  <script type="module" crossorigin src="./assets/dashboard-ChXspstW.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/game-JsKybm8h.css">
+  <script type="module" crossorigin src="./assets/dashboard-BWaYz4Pq.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/game-BT1qbEs9.css">
 </head>
 <body data-engine="loading">
 <canvas id="game" aria-label="Operation Blackout 3D arena"></canvas>
 
 <div id="hud" hidden>
+  <div id="scope" aria-hidden="true" hidden></div>
   <div id="damage" aria-hidden="true"></div>
   <div id="crosshair" aria-hidden="true"><i class="ch-l"></i><i class="ch-r"></i><i class="ch-t"></i><i class="ch-b"></i><b></b></div>
   <svg id="hitmarker" viewBox="-40 -40 80 80" aria-hidden="true">
@@ -53,14 +54,14 @@
 
     <section class="hud-br">
       <div class="weapon-slots">
-        <div id="slot0" class="slot active"><kbd>1</kbd><span>VX-7</span><em id="slotAmmo0">30</em></div>
+        <div id="slot0" class="slot active"><kbd>1</kbd><span id="slotName0">AR-15</span><em id="slotAmmo0">30</em></div>
         <div id="slot1" class="slot"><kbd>2</kbd><span>P-11</span><em id="slotAmmo1">12</em></div>
         <div id="slot2" class="slot"><kbd>3</kbd><span>KX-3</span><em></em></div>
       </div>
       <div id="ammoPlate" class="plate">
         <div id="ammoState"><span id="ammoStateText"></span></div>
         <div class="ammo-row"><b id="ammo">30</b><span id="reserve">120</span></div>
-        <div class="weapon-name"><span id="weaponName">VX-7 CARBINE</span><small id="fireMode">Auto 5.56</small></div>
+        <div class="weapon-name"><span id="weaponName">AR-15 CARBINE</span><small id="fireMode">Auto 5.56</small></div>
         <div class="reload"><i id="reloadFill"></i></div>
       </div>
     </section>
@@ -94,7 +95,7 @@
         <button id="hostBtn" data-shot="host" data-hint="Open a room for up to 12 players and get a code to share."><i class="sw"></i>HOST GAME</button>
         <button id="navJoin" data-shot="join" data-hint="Enter the six-character code from your host."><i class="sw"></i>JOIN ROOM</button>
         <button id="practiceBtn" data-shot="solo" data-hint="A five-minute match against 5 bots. Choose how good they are."><i class="sw"></i>SOLO TRAINING</button>
-        <button id="navLoadout" data-shot="loadout" data-hint="Inspect the three weapons every player carries."><i class="sw"></i>LOADOUT</button>
+        <button id="navLoadout" data-shot="loadout" data-hint="Choose your gun: rifles, a shotgun or a sniper."><i class="sw"></i>LOADOUT</button>
         <button id="navSettings" data-shot="settings" data-hint="Mouse, video, audio and the full list of controls."><i class="sw"></i>SETTINGS</button>
       </nav>
       <p id="menuHint" aria-live="polite"></p>
@@ -146,6 +147,7 @@
     <div class="lobby-foot">
       <button id="startBtn" class="btn primary" data-autofocus>START MATCH</button>
       <button id="readyBtn" class="btn primary" aria-pressed="false">READY UP</button>
+      <button id="lobbyLoadout" class="btn">LOADOUT</button>
       <button id="leaveBtn" class="btn">LEAVE ROOM</button>
       <p id="lobbyHint"></p>
     </div>
@@ -154,11 +156,14 @@
   <section class="screen" data-screen="loadout" hidden aria-labelledby="loadoutTitle">
     <div class="stack">
       <h2 id="loadoutTitle">LOADOUT</h2>
-      <p class="lede">Every player carries all three.</p>
-      <div id="weaponTabs" class="weapon-tabs" role="tablist" aria-label="Weapons"></div>
-      <div id="weaponStats" role="tabpanel" aria-live="polite"></div>
+      <p id="loadoutNote" class="lede"></p>
+      <h3 id="primaryLabel">Your primary</h3>
+      <div id="primaries" class="weapon-list" role="radiogroup" aria-labelledby="primaryLabel"></div>
+      <h3>Always carried</h3>
+      <div id="carried" class="weapon-list"></div>
       <div class="row"><button class="btn" data-back>BACK</button></div>
     </div>
+    <div id="weaponStats" aria-live="polite"></div>
   </section>
 
   <label id="nameTag" for="name"><span>Callsign</span><input id="name" maxlength="18" value="Strike One" autocomplete="nickname" spellcheck="false"></label>
@@ -201,6 +206,7 @@
     <p id="pauseText" class="lede"></p>
     <nav class="breakers" aria-label="Pause menu">
       <button id="resumeBtn" data-autofocus><i class="sw"></i><span>RESUME</span></button>
+      <button id="pauseLoadout"><i class="sw"></i>LOADOUT</button>
       <button id="pauseSettings"><i class="sw"></i>SETTINGS</button>
       <button id="exitBtn"><i class="sw"></i>LEAVE MATCH</button>
     </nav>

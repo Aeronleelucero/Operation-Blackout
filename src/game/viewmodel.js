@@ -2,7 +2,8 @@
 // clips into walls and keeps a constant on-screen size regardless of the world FOV.
 import * as T from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { weaponMaterials, buildRifle, buildPistol, buildKnife, buildHand, poseHand, buildArm, solveArm } from './weapons3d.js'
+import { GUN_BUILDERS } from './guns3d.js'
+import { weaponMaterials, buildHand, poseHand, buildArm, solveArm } from './weapons3d.js'
 import { WEAPONS, clamp } from './world.js'
 
 const V = (x, y, z) => new T.Vector3(x, y, z)
@@ -44,6 +45,19 @@ const POSES = {
   },
 }
 
+// The other primaries reuse the rifle pose. `left`: support hand. `mag`: where the magazine sits
+// relative to the rifle's, so the shared reload animation reaches the right place. `handle`: what the
+// left hand racks at the end of a reload; false when the right hand does it instead.
+const variant = (left, adsDistance, mag = V(0, 0, 0), handle = null) => ({ ...POSES.rifle, adsDistance, mag, handle, left: { ...POSES.rifle.left, pos: left } })
+POSES.famas = variant(V(-0.045, -0.032, -0.235), 0.2, V(0, 0.0, 0.222), V(-0.03, 0.07, -0.05))
+POSES.ak47 = variant(V(-0.045, -0.062, -0.265), 0.21, V(0, 0, -0.05), false)
+POSES.shotgun = variant(V(-0.045, -0.056, -0.3), 0.2)
+POSES.sniper = variant(V(-0.045, -0.06, -0.2), 0.1, V(0, 0.07, -0.03), false)
+
+// Recoil shown on the model, per gun id.
+const PUNCH = [1, 1.35, 0, 0.85, 1.3, 2.6, 2.8]
+const KINDS = ['rifle', 'pistol', 'knife', 'famas', 'ak47', 'shotgun', 'sniper']
+
 class Spring {
   constructor(k = 160, c = 18) { this.x = 0; this.v = 0; this.k = k; this.c = c }
   step(dt) { this.v += (-this.k * this.x - this.c * this.v) * dt; this.x += this.v * dt; return this.x }
@@ -70,9 +84,14 @@ export class Viewmodel {
     this.M = weaponMaterials()
     this.pivot = new T.Group()
     this.scene.add(this.pivot)
-    this.rigs = [this.makeRig('rifle', buildRifle(this.M)), this.makeRig('pistol', buildPistol(this.M)), this.makeRig('knife', buildKnife(this.M))]
-    this.weapon = 0
-    this.rigs[1].group.visible = this.rigs[2].group.visible = false
+    this.rigs = GUN_BUILDERS.map((build, i) => this.makeRig(KINDS[i], build(this.M)))
+    this.weapon = 0 // gun id
+    this.rigs.forEach((r, i) => { r.group.visible = i === 0 })
+    this.cycle = -1 // seconds since a pump or bolt gun fired, or -1
+    this.loading = 0
+    this.looseShell = new T.Mesh(new T.CylinderGeometry(0.0095, 0.0095, 0.055, 12).rotateX(Math.PI / 2).translate(0.01, -0.028, -0.1), this.M.redShell)
+    this.looseShell.visible = false
+    this.rigs[5].left.add(this.looseShell)
     // The knife is held one-handed with the blade angled forward-up.
     const knife = this.rigs[2]
     knife.model.root.rotation.x = 0.52
@@ -111,18 +130,19 @@ export class Viewmodel {
     this.pivot.add(group)
     // ADS: put the optic/sight centre on the camera axis.
     const ads = V(-model.sight.x, -model.sight.y, -P.adsDistance - model.sight.z)
-    return { kind, P, group, model, right, left, rightArm, leftArm, ads, leftBase: { pos: P.left.pos.clone(), q: P.left.q.clone() } }
+    return { kind, P, group, model, right, left, rightArm, leftArm, ads, rightBase: { pos: P.right.pos.clone(), q: P.right.q.clone() }, leftBase: { pos: P.left.pos.clone(), q: P.left.q.clone() } }
   }
 
   setWeapon(i) {
     if (i === this.weapon) return
     this.weapon = i
+    this.cycle = -1
     this.rigs.forEach((r, k) => (r.group.visible = k === i))
   }
 
   fire() {
     if (this.weapon === 2) { this.swing = 1; return }
-    const strength = this.weapon === 0 ? 1 : 1.35
+    const strength = PUNCH[this.weapon]
     const a = 1 - this.aim * 0.55
     this.recoilZ.v += 1.25 * strength * a
     this.recoilPitch.v += (5.2 + Math.random() * 1.6) * strength * a
@@ -136,7 +156,8 @@ export class Viewmodel {
       rig.model.flash.scale.setScalar(0.8 + Math.random() * 0.45)
     }
     if (rig.model.slide) rig.model.slide.position.z = 0.03
-    this.ejectShell()
+    if (rig.model.pump || rig.model.bolt) this.cycle = 0 // the case comes out when the action is worked
+    else this.ejectShell()
   }
 
   ejectShell() {
@@ -147,6 +168,7 @@ export class Viewmodel {
     s.v.set(0.9 + Math.random() * 0.5, 0.75 + Math.random() * 0.4, 0.15 + Math.random() * 0.25)
     s.spin.set(Math.random() * 20, Math.random() * 30, Math.random() * 10)
     s.life = 0.55
+    s.m.scale.setScalar(rig.model.pump ? 2 : rig.model.bolt ? 1.7 : 1)
     s.m.visible = true
   }
 
@@ -166,6 +188,7 @@ export class Viewmodel {
   update(dt, s) {
     this.time += dt
     const rig = this.rigs[this.weapon], P = rig.P, W = WEAPONS[this.weapon]
+    this.scoped = !!W.scope && this.aim > 0.8 && !s.dead
     this.aim = damp(this.aim, s.aiming ? 1 : 0, 16, dt)
     this.sprint = damp(this.sprint, s.sprinting ? 1 : 0, 9, dt)
     this.walk = damp(this.walk, s.ground ? clamp(s.speed / 8.6, 0, 1.3) : 0, 9, dt)
@@ -208,6 +231,9 @@ export class Viewmodel {
     if (rig.model.magazine) { rig.model.magazine.position.copy(rig.model.magHome); rig.model.magazine.visible = true; rig.model.magazine.rotation.set(0, 0, 0) }
     if (rig.model.chargingHandle) rig.model.chargingHandle.position.z = 0
     if (s.reloadT >= 0 && rig.model.magazine) this.animateReload(rig, s.reloadT, pos, rot)
+    if (rig.model.pump) this.animateShells(rig, s.reloadT, pos, rot, dt)
+    if (rig.model.pump || rig.model.bolt) this.animateAction(rig, W.interval, pos, rot, dt)
+    if (P.handle === false) this.animateRightRack(rig, s.reloadT, rot)
     // Knife slash: wind up right, cut across to the left, recover.
     if (this.swing > 0) {
       this.swing = Math.max(0, this.swing - dt / 0.5)
@@ -243,7 +269,6 @@ export class Viewmodel {
     if (rig.model.reticle) rig.model.reticle.visible = true
 
     this.updateShells(dt)
-    void W
   }
 
   updateShells(dt) {
@@ -257,10 +282,68 @@ export class Viewmodel {
     }
   }
 
+  // Pump or bolt: worked once after every shot, inside the gun's own fire interval.
+  animateAction(rig, interval, pos, rot, dt) {
+    const { pump, bolt } = rig.model
+    rig.right.position.copy(rig.rightBase.pos); rig.right.quaternion.copy(rig.rightBase.q)
+    let slide = 0, lift = 0, show = 0
+    if (this.cycle >= 0) {
+      const before = this.cycle / interval
+      this.cycle += dt
+      const t = this.cycle / interval, seg = (a, b) => smooth((t - a) / (b - a))
+      const back = bolt ? 0.52 : 0.45
+      if (before < back && t >= back) this.ejectShell()
+      slide = bolt ? seg(0.38, 0.52) * (1 - seg(0.58, 0.73)) : seg(0.27, 0.45) * (1 - seg(0.52, 0.72))
+      lift = seg(0.24, 0.36) * (1 - seg(0.75, 0.85))
+      show = seg(0.15, 0.3) * (1 - seg(0.85, 0.98))
+      if (t >= 1) this.cycle = -1
+    }
+    if (pump) {
+      pump.position.z = slide * 0.085
+      if (this.loading < 0.3) rig.left.position.z += slide * 0.085
+      pos.z += slide * 0.012; rot.x += slide * 0.05; rot.z -= slide * 0.05
+      return
+    }
+    bolt.rotation.z = lift * 1.0
+    bolt.position.z = 0.06 + slide * 0.075
+    // The right hand leaves the grip for the bolt handle and returns.
+    rig.right.position.lerp(V(0.066, 0.045, 0.165 + slide * 0.075), lift)
+    // Bring the action up into view and roll the bolt side toward the player.
+    pos.x -= show * 0.09; pos.y += show * 0.035 + lift * 0.006; pos.z -= show * 0.1 - slide * 0.02
+    rot.z += show * 0.55 + lift * 0.08; rot.x += show * 0.1 + slide * 0.04; rot.y += show * 0.22
+  }
+
+  // End of an AK or sniper reload: the right hand works the action while the left returns.
+  animateRightRack(rig, t, rot) {
+    const { bolt, chargingHandle } = rig.model, seg = (a, b) => smooth((t - a) / (b - a))
+    if (!bolt) { rig.right.position.copy(rig.rightBase.pos); chargingHandle.position.z = 0 }
+    if (t < 0.64) return
+    const reach = seg(0.64, 0.73) * (1 - seg(0.88, 0.98)), slide = seg(0.74, 0.8) * (1 - seg(0.82, 0.86))
+    if (bolt) { bolt.rotation.z = reach; bolt.position.z = 0.06 + slide * 0.075 } else chargingHandle.position.z = slide * 0.06
+    rig.right.position.lerp(bolt ? V(0.066, 0.045, 0.165 + slide * 0.075) : V(0.07, 0.035, 0.03 + slide * 0.06), reach)
+    rot.z += reach * 0.25
+  }
+
+  // Shells go in one at a time from below. The hand chases its target, so any number of shells, an
+  // interruption or the end of the reload all move without a jump.
+  animateShells(rig, t, pos, rot, dt) {
+    const on = t >= 0
+    this.loading = damp(this.loading, on ? 1 : 0, 11, dt)
+    const push = on ? smooth((t - 0.35) / 0.35) * (1 - smooth((t - 0.8) / 0.2)) : 0
+    this.shellHand ??= rig.leftBase.pos.clone()
+    const goal = on ? V(-0.13, -0.17, -0.04).lerp(V(-0.045, -0.062, -0.03), push) : rig.leftBase.pos
+    this.shellHand.lerp(goal, 1 - Math.exp(-(on ? 24 : 14) * dt))
+    rig.left.position.copy(this.shellHand)
+    rig.left.quaternion.slerp(basis(V(0, 0.25, -1), V(0, -1, -0.25), [0, 0, 0.3]), this.loading)
+    this.looseShell.visible = on && t > 0.1 && t < 0.72
+    rot.z -= this.loading * 0.5; rot.x += this.loading * 0.24 + push * 0.03; rot.y += this.loading * 0.12
+    pos.x -= this.loading * 0.03; pos.y += this.loading * 0.06
+  }
+
   animateReload(rig, t, pos, rot) {
     const L = rig.left, base = rig.leftBase, mag = rig.model.magazine, home = rig.model.magHome
     const seg = (a, b) => smooth((t - a) / (b - a))
-    const isRifle = rig.kind === 'rifle'
+    const isRifle = rig.kind !== 'pistol', off = rig.P.mag || V(0, 0, 0)
     // Weapon tilt in/out with small jolts on mag seat and bolt release.
     const tiltIn = seg(0, 0.12) * (1 - seg(0.86, 1))
     rot.z -= tiltIn * (isRifle ? 0.62 : 0.35)
@@ -270,16 +353,17 @@ export class Viewmodel {
     const seat = Math.exp(-Math.pow((t - 0.6) * 30, 2)), release = Math.exp(-Math.pow((t - 0.81) * 35, 2))
     pos.y += seat * 0.012 - release * 0.008; rot.x += seat * 0.05 + release * 0.04
 
-    const grab = isRifle ? V(-0.012, -0.2, -0.048) : V(-0.015, -0.15, 0.04)
+    const grab = isRifle ? V(-0.012, -0.2, -0.048).add(off) : V(-0.015, -0.15, 0.04)
     const pouch = isRifle ? V(-0.16, -0.42, 0.05) : V(-0.15, -0.38, 0.12)
-    const insert = isRifle ? V(-0.012, -0.235, -0.048) : V(-0.015, -0.17, 0.045)
-    const seated = isRifle ? V(-0.012, -0.19, -0.048) : V(-0.015, -0.135, 0.042)
-    const handle = V(-0.02, 0.06, 0.15)
+    const insert = isRifle ? V(-0.012, -0.235, -0.048).add(off) : V(-0.015, -0.17, 0.045)
+    const seated = isRifle ? V(-0.012, -0.19, -0.048).add(off) : V(-0.015, -0.135, 0.042)
+    const handle = rig.P.handle || V(-0.02, 0.06, 0.15)
     const palmUp = basis(V(0, 0, -1), V(0, -1, 0), [0, 0, 0.4])
     const handleQ = basis(V(0, 0, -1), V(1, 0, 0), [0.3, 0, 0])
     const keys = isRifle
       ? [[0, base.pos, base.q], [0.1, grab, palmUp], [0.17, grab, palmUp], [0.32, pouch, palmUp], [0.5, insert, palmUp], [0.6, seated, palmUp], [0.7, handle, handleQ], [0.76, handle.clone().add(V(0, 0, 0.055)), handleQ], [0.8, handle.clone().add(V(0, 0, 0.055)), handleQ], [1, base.pos, base.q]]
       : [[0, base.pos, base.q], [0.12, grab, palmUp], [0.22, grab, palmUp], [0.4, pouch, palmUp], [0.6, insert, palmUp], [0.7, seated, palmUp], [1, base.pos, base.q]]
+    if (rig.P.handle === false) keys.splice(6, 3, [0.68, seated, palmUp], [0.84, base.pos, base.q])
     for (let i = 0; i < keys.length - 1; i++) {
       const [ta, pa, qa] = keys[i], [tb, pb, qb] = keys[i + 1]
       if (t >= ta && t <= tb) {
@@ -301,7 +385,7 @@ export class Viewmodel {
       mag.position.copy(L.position).add(home).sub(seated)
       mag.position.y = Math.min(home.y, mag.position.y)
     }
-    if (isRifle && rig.model.chargingHandle) rig.model.chargingHandle.position.z = t > 0.7 && t < 0.8 ? 0.055 * seg(0.7, 0.76) : 0
+    if (isRifle && rig.P.handle !== false && rig.model.chargingHandle) rig.model.chargingHandle.position.z = t > 0.7 && t < 0.8 ? 0.055 * seg(0.7, 0.76) : 0
     if (!isRifle && rig.model.slide) rig.model.slide.position.z = t > 0.72 && t < 0.8 ? 0.03 : rig.model.slide.position.z
   }
 }
