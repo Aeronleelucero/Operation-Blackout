@@ -7,9 +7,23 @@ Vite uses relative asset paths, including when hosted under a directory prefix.
 
 The HTML head links `src/game/game.css` directly. Vite serves it as a render-blocking stylesheet
 in development and extracts a hashed stylesheet for production. The game does not import or
-inject its main CSS. The original Barlow Condensed and IBM Plex Mono fonts are self-hosted;
-`font-display: optional` prevents a delayed font swap. Font licenses ship in `font-licenses/`.
-The existing dashboard stays visible and styled while its arena loads. The loading indicator
+inject its main CSS. The interface faces (Big Shoulders Stencil, Barlow) are embedded in the
+stylesheet, so there is no fallback flash or layout shift. Barlow Condensed is still used for paint
+inside the 3D arena. Font licenses ship in `font-licenses/`.
+The menu stays visible and styled while its arena loads.
+
+## Interface modules
+
+| Module | Role |
+|---|---|
+| `menu.js` | Which screen shows, keyboard navigation, join / lobby / loadout / settings controls |
+| `hud.js` | In-match HUD; every write is compared with the last value |
+| `menuscene.js` | Menu-only dusk light, light banks, camera shots, armory, podium. Hidden in a match |
+
+Solo Training asks for a bot level (easy, medium, hard) and remembers it. The numbers behind each level
+are `BOT_LEVELS` in `authority.js`.
+
+Matches keep the original daylight: `MenuScene.setMatch(true)` restores it exactly. The loading indicator
 is removed after the first arena render, without a fixed timer.
 
 ## Checks

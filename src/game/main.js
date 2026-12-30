@@ -1,5 +1,6 @@
 // Operation: Blackout — client. Renders the arena, predicts the local player with the shared
-// simulation, reconciles against host snapshots, interpolates remote players and drives the HUD.
+// simulation, reconciles against host snapshots and interpolates remote players. Screens live in
+// menu.js, the HUD in hud.js, and the arena behind the menus in menuscene.js.
 import * as T from 'three'
 import { buildArena } from './arena.js'
 import { Viewmodel } from './viewmodel.js'
@@ -10,7 +11,10 @@ import { Room, CONN } from './network.js'
 import { Predictor, Interpolator } from './prediction.js'
 import { quantizeAngle } from './protocol.js'
 import { INTERP_DELAY } from './authority.js'
-import { DT, WEAPONS, PLAYER, rayWorld, rayPlayers, clamp, currentSpread, pickups } from './world.js'
+import { DT, WEAPONS, PLAYER, gunOf, gunId, cleanPrimary, rayWorld, rayPlayers, clamp, currentSpread, pickups } from './world.js'
+import { MenuScene } from './menuscene.js'
+import { Menu, explain, reducedMotion } from './menu.js'
+import * as hud from './hud.js'
 
 const $ = id => document.getElementById(id)
 const canvas = $('game')
@@ -22,8 +26,7 @@ try {
   renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false })
 } catch (error) {
   document.body.dataset.engine = 'error'
-  $('engineLoading').textContent = 'WebGL unavailable · enable hardware acceleration and reload.'
-  $('loadStatus').textContent = 'WebGL could not start. Enable hardware acceleration and reload.'
+  $('engineLoading').textContent = 'The 3D engine could not start. Turn on hardware acceleration in your browser, then reload.'
   throw error
 }
 renderer.outputColorSpace = T.SRGBColorSpace
@@ -38,6 +41,9 @@ try {
   settings.sensitivity = clamp(Number(localStorage.getItem('ob-sensitivity')) || 1.6, 0.5, 3)
   settings.fov = clamp(Number(localStorage.getItem('ob-fov')) || 90, 70, 110)
   settings.quality = localStorage.getItem('ob-quality') || 'auto'
+  settings.primary = cleanPrimary(Number(localStorage.getItem('ob-primary')))
+  settings.botLevel = localStorage.getItem('ob-bots') || 'medium'
+  settings.sound = localStorage.getItem('ob-sound') !== 'off'
   $('name').value = localStorage.getItem('ob-name') || 'Strike One'
 } catch {}
 
@@ -49,6 +55,15 @@ const world = buildArena(scene, settings.quality)
 const view = new Viewmodel(renderer)
 const effects = new Effects(scene)
 const sound = new Sound()
+const menuScene = new MenuScene({ scene, camera, renderer, world, view, reducedMotion })
+const menu = new Menu({
+  sound, settings,
+  onShot: shot => menuScene.goTo(shot),
+  onScreen: name => { if (name !== 'results') menuScene.clearPodium() },
+  onWeapon: i => menuScene.setWeapon(i),
+  onIntroSkip: () => menuScene.skipIntro(),
+})
+menuScene.onBank = (lit, sounding) => menu.power(lit, sounding)
 let pixelRatio = Math.min(devicePixelRatio, settings.quality === 'high' ? 2 : 1.5)
 
 // Ammo resupply crates (one shared geometry/material set; visibility follows host state).
@@ -71,13 +86,15 @@ const pickupMeshes = (() => {
 })()
 
 // ------------------------------------------------------------------------------------ state
+const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const predictor = new Predictor()
 const interp = new Interpolator(INTERP_DELAY)
 let state, previousPhase, roundKey, serverMe, me
 let outbox = []
 let renderPrev = new T.Vector3(), renderCur = new T.Vector3(), smoothOffset = new T.Vector3()
 let acc = 0
-let yaw = 0, pitch = 0, kick = 0, kickYaw = 0, shake = 0, roll = 0
+let yaw = 0, pitch = 0, kick = 0, kickYaw = 0, roll = 0
+const flinch = { x: 0, v: 0 }, FLINCH_RATE = 14 // view roll when hit, radians
 let slot = 0
 let playing = false, paused = false, locked = false, dragLook = false, qaControl = false, inLobbyView = false
 let fireHeld = false, aimHeld = false
@@ -85,8 +102,8 @@ const latch = { fire: false, jump: false, reload: false } // taps survive until 
 let lookDX = 0, lookDY = 0
 let eyeHeight = PLAYER.height - PLAYER.eye, landDip = 0, stepDist = 0
 let deathAt = 0, killerName = '', killerId = null
+let killWeapon = -1, killPart = null, crossGap = 10
 let uiClock = 0, frames = 0, frameTime = 0, fps = 60, frameMs = 16, lastTime = performance.now()
-let noticeUntil = 0, hitUntil = 0, damageUntil = 0
 let lastAttempt = null       // { host, code } for the retry button
 let netWindow = { t: performance.now(), bytesIn: 0, bytesOut: 0, snapshots: 0, inRate: 0, outRate: 0, snapRate: 0 }
 const keys = new Set()
@@ -110,99 +127,23 @@ function resetSession() {
   outbox = []
   acc = 0
   slot = 0
-  kick = kickYaw = shake = roll = landDip = 0
+  kick = kickYaw = roll = landDip = 0
+  flinch.x = flinch.v = 0
   smoothOffset.set(0, 0, 0)
   seenEvents.clear()
   deathAt = 0; killerName = ''; killerId = null
-  hitUntil = damageUntil = noticeUntil = 0
   inLobbyView = false
   for (const m of soldiers.values()) { scene.remove(m.root); m.dispose() }
   soldiers.clear()
-  for (const id of ['killFeed', 'chatLog', 'elim', 'dmgDirs', 'leaders']) $(id).replaceChildren()
-  $('notice').textContent = ''
-  $('death').hidden = true
+  hud.reset()
   $('netBanner').hidden = true
 }
 resetSession()
 
 // ------------------------------------------------------------------------------------ UI helpers
-function notice(text, seconds = 2, big = false) {
-  $('notice').textContent = text
-  $('notice').classList.toggle('big', big)
-  noticeUntil = performance.now() + seconds * 1000
-}
-function chat(name, text, system = false) {
-  const row = document.createElement('div'), b = document.createElement('b')
-  if (system) row.className = 'sys'
-  b.textContent = name + '  '
-  row.append(b, document.createTextNode(text))
-  $('chatLog').append(row)
-  while ($('chatLog').children.length > 7) $('chatLog').firstChild.remove()
-}
-function elimination(name, head) {
-  const row = document.createElement('div')
-  row.className = 'row' + (head ? ' hs' : '')
-  const small = document.createElement('small'), strong = document.createElement('span'), em = document.createElement('em')
-  small.textContent = head ? 'HEADSHOT' : 'ELIMINATED'
-  strong.textContent = name
-  em.textContent = head ? '+150' : '+100'
-  row.append(small, strong, em)
-  $('elim').replaceChildren(row)
-  clearTimeout(elimination.t)
-  elimination.t = setTimeout(() => row.remove(), 1800)
-}
-function damageDirection(from) {
-  if (!from || !me) return
-  const a = Math.atan2(from.x - me.x, from.z - me.z)
-  const rel = a - yaw + Math.PI
-  const i = document.createElement('i')
-  i.style.transform = `rotate(${-rel}rad)`
-  $('dmgDirs').append(i)
-  setTimeout(() => { i.style.opacity = '0' }, 500)
-  setTimeout(() => i.remove(), 1200)
-  while ($('dmgDirs').children.length > 4) $('dmgDirs').firstChild.remove()
-}
+const { notice, chat, elimination } = hud
 const sorted = () => [...state.players].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || b.score - a.score)
-function rankRows(element, limit) {
-  element.replaceChildren()
-  sorted().slice(0, limit).forEach((p, i) => {
-    const row = document.createElement('div')
-    row.className = 'rank-row' + (p.id === room.id ? ' self' : '') + (i === 0 ? ' lead' : '')
-    for (const [cls, text, tag] of [['rank', String(i + 1), 'span'], ['callsign', p.name + (p.connected === false ? ' ⚠' : ''), 'span'], ['', String(p.kills), 'strong'], ['', String(p.deaths), 'small']]) {
-      const e = document.createElement(tag); e.className = cls; e.textContent = text; row.append(e)
-    }
-    element.append(row)
-  })
-}
-function scoreRows(element) {
-  element.replaceChildren()
-  sorted().forEach((p, i) => {
-    const row = document.createElement('div')
-    row.className = 'score-row' + (p.id === room.id ? ' self' : '')
-    const ping = p.bot ? 'BOT' : p.connected === false ? 'LOST' : p.id === room.id && room.isHost ? 'HOST' : (p.ping || 0) + ''
-    const cells = [String(i + 1), p.name, String(p.kills), String(p.deaths), String(p.score), ping].map(t => { const s = document.createElement('span'); s.textContent = t; return s })
-    cells[0].className = 'rank'
-    row.append(...cells)
-    element.append(row)
-  })
-}
-const WEAPON_TAGS = ['VX-7', 'P-11', 'KX-3']
-function killFeed(e) {
-  const row = document.createElement('div')
-  if (e.by === room.id) row.className = 'mine'
-  else if (e.id === room.id) row.className = 'victim'
-  const k = document.createElement('span'), w = document.createElement('span'), v = document.createElement('span')
-  k.className = 'k'; w.className = 'w'; v.className = 'v'
-  k.textContent = e.killer
-  w.textContent = WEAPON_TAGS[e.w] || '✕'
-  v.textContent = e.name
-  row.append(k, w)
-  if (e.part === 'head') { const hs = document.createElement('span'); hs.className = 'hs'; hs.textContent = '⌖'; row.append(hs) }
-  row.append(v)
-  $('killFeed').prepend(row)
-  while ($('killFeed').children.length > 5) $('killFeed').lastChild.remove()
-  setTimeout(() => row.remove(), 6500)
-}
+const scoreTable = element => hud.scoreRows(element, sorted(), { selfId: room.id, hostIsSelf: room.isHost })
 
 // ------------------------------------------------------------------------------------ network
 const room = new Room({
@@ -211,40 +152,40 @@ const room = new Room({
   onStatus: text => { $('networkStatus').textContent = text },
   onChat: (name, text) => chat(name, text),
   onConnection,
+  onReady: () => roster(),
 })
+room.primary = settings.primary || 0
+menu.onEquip = primary => {
+  room.setPrimary(primary)
+  if (playing && me && me.primary !== primary) notice(WEAPONS[primary].name.split(' ')[0] + ' ready on your next respawn', 3)
+}
 
 function onConnection(conn, reason) {
-  $('retryBtn').hidden = !(conn === CONN.ERROR || conn === CONN.DISCONNECTED) || !lastAttempt
   $('netBanner').hidden = conn !== CONN.RECONNECTING || !playing
-  if (conn === CONN.RECONNECTING) chat('SYSTEM', 'Connection lost — reconnecting…', true)
-  if (conn === CONN.CONNECTED && onConnection.previous === CONN.RECONNECTING) chat('SYSTEM', 'Reconnected.', true)
+  menu.busy(conn === CONN.CONNECTING && !room.isHost)
+  if (conn === CONN.RECONNECTING) chat('', 'Connection lost. Reconnecting…', true)
+  if (conn === CONN.CONNECTED && onConnection.previous === CONN.RECONNECTING) chat('', 'Reconnected.', true)
   if (conn === CONN.DISCONNECTED || conn === CONN.ERROR) {
-    // Networking is already torn down by Room; return the UI to a clean menu with the reason.
-    toMenu()
-    $('networkStatus').textContent = (reason || 'Disconnected.').toUpperCase()
+    // Networking is already torn down by Room; return the UI to a clean screen with the reason.
+    const wasHosting = lastAttempt?.host
+    toMenu(wasHosting ? 'main' : 'join')
+    if (wasHosting) { const [title, help] = explain(reason); $('menuHint').textContent = title + '. ' + help }
+    else { if (lastAttempt?.code) menu.setCode(lastAttempt.code); menu.fault(reason || 'Disconnected') }
   }
   onConnection.previous = conn
   roster()
 }
 
 function roster() {
-  const el = $('roster')
-  el.replaceChildren()
-  for (const p of state.players) {
-    const span = document.createElement('span')
-    span.textContent = p.name + (p.id === room.id ? ' (YOU)' : '')
-    if (room.isHost ? p.id === room.id : p === state.players[0]) span.classList.add('host')
-    el.append(span)
-  }
-  const inRoom = !!room.code && (room.conn === CONN.CONNECTED || room.conn === CONN.RECONNECTING || room.conn === CONN.CONNECTING)
-  $('lobby').hidden = !inRoom
-  $('codeDisplay').textContent = room.code
-  const canStart = room.isHost && (state.phase === 'lobby' || state.phase === 'ended' || state.phase === 'menu')
-  $('startBtn').hidden = !canStart
-  $('lobbyHint').hidden = room.isHost
-  $('lobbyHint').textContent = state.phase === 'countdown' || state.phase === 'playing' ? 'Match in progress — joining…' : 'Waiting for the host to start the match…'
-  $('practiceBtn').hidden = inRoom
-  $('roomBadge').textContent = room.code ? 'ROOM ' + room.code : 'TRAINING'
+  const inRoom = !!room.code && (room.conn === CONN.CONNECTED || room.conn === CONN.RECONNECTING || (room.conn === CONN.CONNECTING && room.isHost))
+  $('name').disabled = !!room.code // the room already knows you by this name
+  if (!inRoom) return
+  const live = state.phase === 'countdown' || state.phase === 'playing'
+  menu.lobby({
+    code: room.code, players: state.players, selfId: room.id, hostId: room.isHost ? room.id : state.players[0]?.id, isHost: room.isHost, ready: room.ready, live,
+    canStart: room.isHost && !live, connecting: room.conn === CONN.CONNECTING,
+  })
+  if (!playing && (menu.current === 'main' || menu.current === 'join')) menu.show('lobby')
 }
 
 function onState(next) {
@@ -278,8 +219,8 @@ function onState(next) {
     if (!playing) enterMatch()
     if (next.phase === 'countdown') {
       const n = Math.max(1, Math.ceil(next.countdown))
-      if ($('notice').textContent !== String(n)) { notice(String(n), 0.9, true); sound.beep(false) }
-    } else if (previousPhase === 'countdown') { notice('GO!', 0.9, true); sound.beep(true) }
+      if (hud.noticeText() !== String(n)) { notice(String(n), 0.9, true); sound.beep(false) }
+    } else if (previousPhase === 'countdown') { notice('GO', 0.9, true); sound.beep(true) }
   }
   if (next.phase === 'ended' && previousPhase !== 'ended') showResults()
   if (next.phase === 'lobby' && previousPhase !== 'lobby' && previousPhase !== 'menu') showLobby()
@@ -315,8 +256,7 @@ function handleEvent(e) {
       const point = new T.Vector3(e.point.x, e.point.y, e.point.z)
       if (e.id === room.id) {
         if (e.hit) {
-          hitUntil = performance.now() + 140
-          $('hitmarker').className = e.part === 'head' ? 'head' : ''
+          hud.hit(e.part === 'head' ? 'head' : 'hit', e.part === 'head' ? 200 : 140)
           sound.hit(e.part === 'head')
           soldiers.get(e.hit)?.hit()
           effects.blood(point, new T.Vector3(e.point.x - e.o.x, e.point.y - e.o.y, e.point.z - e.o.z).normalize(), e.part === 'head')
@@ -331,52 +271,58 @@ function handleEvent(e) {
         from = new T.Vector3(0.06, 1.33, -0.95).applyMatrix4(model.root.matrixWorld)
         effects.muzzle(from)
       }
-      effects.tracer(from, point, 220)
+      for (const p of e.pellets || [e.point]) effects.tracer(from, new T.Vector3(p.x, p.y, p.z), 220)
+      if (e.pellets) for (const p of e.pellets) if (!p.body) effects.impact(new T.Vector3(p.x, p.y, p.z), p.n)
       if (e.hit) { effects.blood(point, point.clone().sub(from).normalize(), e.part === 'head'); soldiers.get(e.hit)?.hit() }
-      else effects.impact(point, e.n)
+      else if (!e.pellets) effects.impact(point, e.n)
       if (me) {
         const d = Math.hypot(e.o.x - me.x, e.o.z - me.z)
         const rel = Math.atan2(e.o.x - me.x, e.o.z - me.z) - yaw
-        if (d < 90) sound.shot(e.w, Math.max(1, d), Math.sin(-rel) * 0.8)
+        if (d < 90) sound.shot(e.w, Math.max(1, d), Math.sin(rel) * 0.8)
       }
       break
     }
     case 'melee':
-      if (e.id === room.id && e.hit) { hitUntil = performance.now() + 160; $('hitmarker').className = e.part === 'head' ? 'head' : ''; sound.hit(e.part === 'head') }
+      if (e.id === room.id && e.hit) { hud.hit(e.part === 'head' ? 'head' : 'hit', 180); sound.hit(e.part === 'head') }
       if (e.hit) soldiers.get(e.hit)?.hit()
       if (e.id !== room.id && me) { const p = state.players.find(q => q.id === e.id); if (p && Math.hypot(p.x - me.x, p.z - me.z) < 10) sound.swing() }
       break
     case 'damage':
-      if (e.id === room.id) { damageUntil = performance.now() + 220; shake = Math.min(1, shake + 0.35); sound.hurt(); damageDirection(e.from) }
+      if (e.id === room.id) {
+        // side: -1 shot from the left, 1 from the right. The view tips away from it.
+        const side = e.from && me ? Math.sin(Math.atan2(e.from.x - me.x, e.from.z - me.z) - yaw) : 0
+        hud.hurt(e.from, e.by)
+        if (!reduced.matches) flinch.v = clamp(flinch.v + side * 1.3, -2, 2)
+        sound.hurt(side * 0.7)
+      }
       break
     case 'kill': {
-      killFeed(e)
+      hud.killFeed(e, room.id)
       const victimModel = soldiers.get(e.id)
       if (victimModel) effects.death(victimModel.root.position, victimModel.color)
       if (e.by === room.id && e.id !== room.id) {
         elimination(e.name, e.part === 'head')
         sound.kill(e.streak)
-        $('hitmarker').className = 'kill'
-        hitUntil = performance.now() + 260
+        hud.hit('kill', 280)
         if (e.streak >= 3) notice(['', '', '', 'TRIPLE KILL', 'RAMPAGE', 'UNSTOPPABLE'][Math.min(e.streak, 5)] || 'UNSTOPPABLE', 1.6)
       }
-      if (e.id === room.id) { deathAt = performance.now(); killerName = e.by ? e.killer : 'THE FOUNDRY'; killerId = e.by; sound.death() }
+      if (e.id === room.id) { deathAt = performance.now(); killerName = e.by ? e.killer : 'The Foundry'; killerId = e.by; killWeapon = e.w; killPart = e.part; sound.death() }
       break
     }
     case 'respawn':
       effects.respawn({ x: e.x, y: e.y, z: e.z })
-      if (e.id === room.id) { landDip = 0.05; killerId = null }
+      if (e.id === room.id) { landDip = 0.05; killerId = null; hud.clearHurt() }
       break
     case 'pickup':
-      if (e.id === room.id) { notice('+ AMMO RESUPPLIED', 1.2); sound.pickup() }
+      if (e.id === room.id) { notice('Ammo resupplied', 1.2); sound.pickup() }
       break
     case 'reload':
       if (e.id !== room.id && me) { const p = state.players.find(q => q.id === e.id); if (p && Math.hypot(p.x - me.x, p.z - me.z) < 12) sound.reload(e.w) }
       break
-    case 'join': chat('SYSTEM', e.name + ' joined the room.', true); break
-    case 'leave': chat('SYSTEM', e.name + ' left the room.', true); break
-    case 'dropped': chat('SYSTEM', e.name + ' lost connection…', true); break
-    case 'reconnect': chat('SYSTEM', e.name + ' reconnected.', true); break
+    case 'join': chat('', e.name + ' joined', true); break
+    case 'leave': chat('', e.name + ' left', true); break
+    case 'dropped': chat('', e.name + ' lost connection', true); break
+    case 'reconnect': chat('', e.name + ' reconnected', true); break
   }
 }
 
@@ -384,14 +330,14 @@ function handleEvent(e) {
 function controlling() {
   return playing && !paused && $('chatInput').hidden && (locked || dragLook || qaControl) && me && me.hp > 0 && state.phase === 'playing'
 }
-const empty = (p, i) => !WEAPONS[i].melee && p.ammo[i] + p.reserve[i] === 0
+const empty = (p, i) => !gunOf(p, i).melee && p.ammo[i] + p.reserve[i] === 0
 function command() {
   const on = controlling()
   yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)) // keep yaw in (−π, π]: the host's modulo is then a no-op
   // Never leave the player without an attack: a dry gun falls through to the next usable weapon.
   if (on && (fireHeld || latch.fire) && me && empty(me, slot) && me.reload <= 0) {
     slot = slot === 0 && !empty(me, 1) ? 1 : 2
-    notice(slot === 1 ? 'RIFLE DRY · SIDEARM' : 'OUT OF AMMO · KNIFE', 1.2)
+    notice(slot === 1 ? gunOf(me, 0).name.split(' ')[0] + ' empty, sidearm out' : 'Out of ammo, knife out', 1.2)
   }
   const cmd = {
     seq: predictor.nextSeq(performance.now()),
@@ -426,50 +372,57 @@ function release() {
 }
 async function capture() {
   sound.ensure()
-  sound.ui()
   paused = false
-  $('pause').hidden = true
+  if (playing) menu.show(null)
   document.body.classList.add('playing')
   try {
     await canvas.requestPointerLock({ unadjustedMovement: true })
   } catch {
-    try { await canvas.requestPointerLock() } catch { notice('Click and drag to look', 3) }
+    try { await canvas.requestPointerLock() } catch { notice('Click the arena to lock your mouse', 3) }
   }
 }
 function pause(deploy = false) {
   if (!playing) return
   paused = true
   release()
-  $('pauseTag').textContent = deploy ? 'MATCH LIVE' : 'TACTICAL LINK'
-  $('pauseTitle').textContent = deploy ? 'DEPLOY.' : 'PAUSED.'
-  $('pauseText').textContent = deploy ? 'The match is running. Click below to lock your aim and drop in.' : 'The multiplayer match continues while you are paused.'
-  $('resumeBtn').textContent = deploy ? 'DEPLOY →' : 'RETURN TO MATCH'
-  $('pause').hidden = false
+  $('pauseTitle').textContent = deploy ? 'MATCH LIVE' : 'PAUSED'
+  $('pauseText').textContent = deploy ? 'Lock your mouse to drop in.' : 'The match keeps running while you are here.'
+  $('resumeBtn').lastElementChild.textContent = deploy ? 'DROP IN' : 'RESUME'
+  $('scoreOverlay').hidden = true
+  if (menu.current !== 'pause' && !(['settings', 'loadout'].includes(menu.current) && menu.back === 'pause')) menu.show('pause')
 }
 function enterMatch() {
   playing = true
   inLobbyView = false
-  $('menu').hidden = true
-  $('results').hidden = true
+  menuScene.setMatch(true)
+  camera.fov = verticalFov(settings.fov)
   $('hud').hidden = false
-  $('avatar').textContent = ($('name').value || 'OB').slice(0, 2).toUpperCase()
+  menu.show(null)
   if (!locked) pause(true)
 }
 function showResults() {
   release()
   playing = false
   paused = false
-  $('pause').hidden = true
   $('hud').hidden = true
-  $('results').hidden = false
-  const winner = sorted()[0]
-  $('winner').textContent = winner ? (winner.id === room.id ? 'VICTORY.' : winner.name.toUpperCase() + ' WINS') : 'MATCH OVER'
-  scoreRows($('resultRows'))
-  const multiplayer = !!room.code
+  $('scoreOverlay').hidden = true
+  menuScene.setMatch(false)
+  const ranks = sorted(), top = ranks.slice(0, 3), multiplayer = !!room.code
+  $('winner').textContent = !top[0] ? 'MATCH OVER' : top[0].id === room.id ? 'YOU WIN' : top[0].name + ' wins'
+  scoreTable($('resultRows'))
   $('restartBtn').hidden = !room.isHost
   $('restartHint').hidden = room.isHost
   $('lobbyBtn').hidden = !multiplayer
-  $('resultExit').textContent = multiplayer ? 'LEAVE ROOM' : 'BACK TO MENU'
+  $('resultExit').textContent = multiplayer ? 'LEAVE ROOM' : 'MAIN MENU'
+  menu.show('results')
+  menuScene.showPodium(top)
+  $('podium').replaceChildren(...top.map((p, i) => {
+    const plate = document.createElement('div'), n = document.createElement('i'), name = document.createElement('b'), k = document.createElement('span')
+    n.textContent = i + 1; name.textContent = p.name; k.textContent = p.kills + (p.kills === 1 ? ' kill' : ' kills')
+    plate.className = 'place p' + (i + 1) + (p.id === room.id ? ' self' : '')
+    plate.append(n, name, k)
+    return plate
+  }))
 }
 // Back to the current room's lobby without dropping the connection.
 function showLobby() {
@@ -477,25 +430,25 @@ function showLobby() {
   playing = false
   paused = false
   inLobbyView = true
-  $('pause').hidden = true
-  $('results').hidden = true
   $('hud').hidden = true
-  $('menu').hidden = false
+  menuScene.setMatch(false)
   roster()
+  menu.show('lobby')
 }
 // UI-only return to the main menu (networking is handled by the caller / Room).
-function toMenu() {
+function toMenu(screen = 'main') {
   playing = false
   paused = false
   release()
   resetSession()
-  $('menu').hidden = false; $('hud').hidden = true; $('pause').hidden = true; $('results').hidden = true
-  roster()
+  $('hud').hidden = true
+  menuScene.setMatch(false)
+  menu.show(screen)
 }
 function leaveRoom() {
   room.cleanup()
   toMenu()
-  $('networkStatus').textContent = '12 OPERATIVES MAX · PEER HOSTED'
+  roster()
 }
 const callsign = () => ($('name').value || 'Strike One').trim().slice(0, 18) || 'Strike One'
 
@@ -505,13 +458,17 @@ async function join(host, code) {
   sound.ensure()
   try { await room.open(host, code, callsign()); roster() } catch (e) { $('networkStatus').textContent = e.message }
 }
-$('practiceBtn').onclick = () => { lastAttempt = null; resetSession(); room.practice(callsign()); capture() }
+menu.onSolo = level => { lastAttempt = null; resetSession(); room.practice(callsign(), level); capture() }
 $('hostBtn').onclick = () => join(true, '')
-$('joinBtn').onclick = () => join(false, $('roomCode').value)
-$('retryBtn').onclick = () => lastAttempt && join(lastAttempt.host, lastAttempt.code)
-$('roomCode').addEventListener('keydown', e => { if (e.key === 'Enter') $('joinBtn').click() })
-$('roomCode').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })
+$('joinForm').onsubmit = e => {
+  e.preventDefault()
+  if (room.conn === CONN.CONNECTING) return
+  const code = $('roomCode').value
+  if (!/^[A-Z2-9]{6}$/.test(code)) { menu.fault('six-character'); $('roomCode').focus(); return }
+  join(false, code)
+}
 $('startBtn').onclick = () => { room.start(); capture() }
+$('readyBtn').onclick = () => room.setReady(!room.ready.has(room.id))
 $('restartBtn').onclick = () => { room.start(); capture() }
 $('lobbyBtn').onclick = () => { if (room.isHost) room.returnToLobby(); else showLobby() }
 $('resumeBtn').onclick = capture
@@ -519,40 +476,30 @@ $('exitBtn').onclick = leaveRoom
 $('resultExit').onclick = leaveRoom
 $('leaveBtn').onclick = leaveRoom
 $('copyCode').onclick = async () => {
-  try { await navigator.clipboard.writeText(room.code); $('copyCode').textContent = 'COPIED' } catch { $('networkStatus').textContent = 'ROOM CODE: ' + room.code }
+  let done = 'COPIED'
+  try { await navigator.clipboard.writeText(room.code) } catch { getSelection().selectAllChildren($('codeDisplay')); done = 'PRESS CTRL+C' }
+  $('copyCode').textContent = done
   setTimeout(() => { $('copyCode').textContent = 'COPY CODE' }, 1500)
 }
-$('fullscreenBtn').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => notice('Fullscreen unavailable', 2)))
-
-$('sensitivity').value = settings.sensitivity
-$('sensValue').textContent = settings.sensitivity.toFixed(1) + '×'
-$('sensitivity').oninput = e => { settings.sensitivity = Number(e.target.value); $('sensValue').textContent = settings.sensitivity.toFixed(1) + '×'; try { localStorage.setItem('ob-sensitivity', settings.sensitivity) } catch {} }
-$('fov').value = settings.fov
-$('fovValue').textContent = settings.fov + '°'
-$('fov').oninput = e => { settings.fov = Number(e.target.value); $('fovValue').textContent = settings.fov + '°'; try { localStorage.setItem('ob-fov', settings.fov) } catch {} }
-$('quality').value = settings.quality
-$('quality').onchange = e => {
-  settings.quality = e.target.value
+$('fullscreenBtn').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}))
+menu.onQuality = () => {
   pixelRatio = settings.quality === 'low' ? 1 : Math.min(devicePixelRatio, settings.quality === 'high' ? 2 : 1.5)
   renderer.shadowMap.enabled = settings.quality !== 'low'
   world.setShadows(settings.quality !== 'low')
   scene.traverse(o => { if (o.material) o.material.needsUpdate = true })
-  try { localStorage.setItem('ob-quality', settings.quality) } catch {}
   resize()
 }
-$('name').onchange = e => { try { localStorage.setItem('ob-name', e.target.value) } catch {} }
-$('sound').onchange = e => { sound.enabled = e.target.checked }
 
 document.addEventListener('pointerlockchange', () => {
   const was = locked
   locked = document.pointerLockElement === canvas
   if (was && !locked && playing && $('chatInput').hidden) pause()
 })
-document.addEventListener('pointerlockerror', () => notice('Drag to look · pointer lock is restricted here', 3))
+document.addEventListener('pointerlockerror', () => notice('This browser blocked mouse lock', 3))
 document.addEventListener('mousemove', e => {
   if (!playing || paused || !$('chatInput').hidden || (!locked && !dragLook)) return
   const dx = clamp(e.movementX || 0, -400, 400), dy = clamp(e.movementY || 0, -400, 400)
-  const ads = me?.aiming ? WEAPONS[me.weapon].adsSens : 1
+  const ads = me?.aiming ? gunOf(me).adsSens : 1
   const s = 0.00165 * settings.sensitivity * ads * (settings.fov / 90)
   yaw -= dx * s
   pitch = clamp(pitch - dy * s, -1.5, 1.5)
@@ -568,7 +515,7 @@ document.addEventListener('mouseup', e => { dragLook = false; if (e.button === 0
 canvas.addEventListener('contextmenu', e => e.preventDefault())
 document.addEventListener('wheel', e => { if (controlling()) slot = (slot + (e.deltaY > 0 ? 1 : 2)) % 3 }, { passive: true })
 document.addEventListener('keydown', e => {
-  if (e.target.matches('input,select')) {
+  if (e.target.matches('input')) {
     if (e.target === $('chatInput')) {
       if (e.code === 'Enter') { room.chat(e.target.value); e.target.value = ''; e.target.hidden = true; capture() }
       if (e.code === 'Escape') { e.target.hidden = true; capture() }
@@ -576,11 +523,11 @@ document.addEventListener('keydown', e => {
     return
   }
   if (e.code === 'F3') { e.preventDefault(); $('netStats').hidden = !$('netStats').hidden }
-  if (!playing) return
+  if (!playing || paused) return // menus own the keyboard (menu.js)
   if (e.code === 'Enter') { keys.clear(); fireHeld = aimHeld = false; $('chatInput').hidden = false; document.exitPointerLock?.(); $('chatInput').focus(); return }
   if (['Tab', 'Space', 'ControlLeft', 'ControlRight', 'KeyW', 'KeyS', 'KeyA', 'KeyD'].includes(e.code)) e.preventDefault()
-  if (e.code === 'Tab') { $('scoreOverlay').hidden = false; scoreRows($('scoreRows')) }
-  if (e.code === 'Escape') pause()
+  if (e.code === 'Tab') { $('scoreOverlay').hidden = false; scores() }
+  if (e.code === 'Escape') { e.preventDefault(); pause(); return }
   if (e.code === 'KeyR') latch.reload = true
   if (e.code === 'Space') latch.jump = true
   if (e.code === 'Digit1') slot = 0
@@ -615,29 +562,31 @@ const verticalFov = hfov => T.MathUtils.radToDeg(2 * Math.atan(Math.tan(T.MathUt
 // ------------------------------------------------------------------------------------ local effects
 function localFire(ev) {
   if (ev.melee) { view.fire(); sound.swing(); return }
-  const W = WEAPONS[me.weapon]
+  const W = gunOf(me)
   view.fire()
-  sound.shot(me.weapon)
-  kick += 0.02 * (me.aiming ? 0.5 : 1)
+  sound.shot(gunId(me))
+  kick += (W.pellets || W.scope ? 0.05 : 0.02) * (me.aiming ? 0.5 : 1)
   kickYaw += (Math.random() - 0.5) * 0.006
   // Predicted tracer/impact (the host decides hits; recoil/spread come from the shared simulation).
-  const wall = rayWorld(ev.origin, ev.dir, W.range)
   const poses = []
   for (const p of state.players) if (p.id !== room.id && p.hp > 0 && p.connected !== false) { const pose = interp.sample(p.id, renderTime()); if (pose) poses.push(pose) }
-  const hit = rayPlayers(ev.origin, ev.dir, wall.t, poses)
-  const t = hit.target ? hit.t : wall.t
-  const end = tmpV2.set(ev.origin.x + ev.dir.x * t, ev.origin.y + ev.dir.y * t, ev.origin.z + ev.dir.z * t).clone()
   const muzzle = view.muzzleWorld(camera)
-  effects.tracer(muzzle, end, 300)
+  for (const dir of ev.dirs) {
+    const wall = rayWorld(ev.origin, dir, W.range)
+    const hit = rayPlayers(ev.origin, dir, wall.t, poses)
+    const t = hit.target ? hit.t : wall.t
+    const end = new T.Vector3(ev.origin.x + dir.x * t, ev.origin.y + dir.y * t, ev.origin.z + dir.z * t)
+    effects.tracer(muzzle, end, 300)
+    if (!hit.target && t < W.range - 0.5) effects.impact(end, wall.normal)
+  }
   effects.muzzle(muzzle, true)
-  if (!hit.target && t < W.range - 0.5) effects.impact(end, wall.normal)
 }
 
 function localEvents(ev) {
   if (!ev) return
   if (ev.fired) localFire(ev)
   if (ev.empty) sound.dry()
-  if (ev.reloadStart) sound.reload(me.weapon)
+  if (ev.reloadStart) sound.reload(gunId(me))
   if (ev.swapped) sound.swap()
   if (ev.jumped) { sound.jump(); view.jump() }
   if (ev.landed) { sound.land(ev.impact); view.land(ev.impact); landDip = Math.min(0.12, ev.impact * 0.008) }
@@ -645,48 +594,17 @@ function localEvents(ev) {
 }
 
 // ------------------------------------------------------------------------------------ HUD
-function hud() {
-  const seconds = Math.ceil(state.timer || 0)
-  $('timer').textContent = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
-  $('timer').parentElement.classList.toggle('low', seconds <= 30 && state.phase === 'playing')
-  $('modeSub').textContent = 'FOUNDRY · FIRST TO ' + (state.limit || 30)
-  const ranks = sorted()
-  if (serverMe) {
-    $('myScore').textContent = serverMe.kills
-    $('leadScore').textContent = ranks[0]?.kills ?? 0
-    $('kd').textContent = serverMe.kills + ' / ' + serverMe.deaths
-    $('playerLabel').textContent = serverMe.name.toUpperCase()
-  }
+function scores() {
+  scoreTable($('scoreRows'))
+  hud.setText($('scoreMeta'), (room.code ? 'Room ' + room.code : 'Solo training') + ', ' + state.players.length + (room.code ? ' of 12' : ' players'))
+}
+function hudSlow() {
   const ping = room.isHost ? 0 : serverMe?.ping || 0
-  $('telemetry').textContent = fps + ' FPS · ' + (room.isHost ? (room.code ? 'HOST · 0 MS' : 'LOCAL') : ping + ' MS')
-  $('pingDot').className = ping > 150 ? 'bad' : ping > 80 ? 'mid' : ''
-  rankRows($('leaders'), 6)
-  if (!$('scoreOverlay').hidden) { scoreRows($('scoreRows')); $('scoreMeta').textContent = (room.code ? 'ROOM ' + room.code : 'TRAINING') + ' · ' + state.players.length + '/12' }
-  if (me) {
-    const hp = Math.max(0, Math.ceil(me.hp))
-    $('health').textContent = hp
-    $('healthFill').style.width = hp + '%'
-    $('healthFill').parentElement.classList.toggle('low', hp <= 30)
-    $('armorFill').style.width = (me.armor / 50) * 100 + '%'
-    const W = WEAPONS[me.weapon]
-    $('ammo').textContent = W.melee ? '∞' : me.ammo[me.weapon]
-    $('ammo').classList.toggle('low', !W.melee && me.ammo[me.weapon] <= Math.ceil(W.mag * 0.2))
-    $('reserve').textContent = W.melee ? '' : '/ ' + me.reserve[me.weapon]
-    $('weaponName').textContent = W.name
-    $('fireMode').textContent = W.melee ? 'MELEE' : (W.auto ? 'AUTO' : 'SEMI') + ' · ' + W.caliber
-    for (let i = 0; i < 3; i++) $('slot' + i).classList.toggle('active', me.weapon === i)
-    for (let i = 0; i < 2; i++) $('slotAmmo' + i).textContent = me.ammo[i] + me.reserve[i] === 0 ? 'EMPTY' : me.ammo[i]
-    $('reloadBar').classList.toggle('on', me.reload > 0)
-    $('reloadFill').style.width = (me.reload > 0 ? (1 - me.reload / W.reload) * 100 : 0) + '%'
-    $('death').hidden = me.hp > 0
-    if (me.hp <= 0) {
-      $('deathBy').textContent = killerName || '—'
-      $('deathTimer').textContent = 'RESPAWNING IN ' + Math.max(1, Math.ceil(serverMe?.respawn ?? 0))
-      const k = killerId && state.players.find(p => p.id === killerId)
-      $('spectating').textContent = k && k.hp > 0 ? 'SPECTATING ' + k.name.toUpperCase() : ''
-    }
-    $('spawnShield').hidden = !(me.protect > 0 && me.hp > 0 && state.phase === 'playing')
-  }
+  hud.slow({
+    state, me, serverMe, ping, leader: sorted()[0], selfId: room.id, killer: { id: killerId, name: killerName, weapon: killWeapon, part: killPart },
+    telemetry: fps + ' fps, ' + (room.isHost ? (room.code ? 'host' : 'local') : ping + ' ms'),
+  })
+  if (!$('scoreOverlay').hidden) scores()
   if (!$('netStats').hidden) {
     const now = performance.now(), m = room.metrics, ps = predictor.stats
     if (now - netWindow.t > 1000) {
@@ -703,6 +621,15 @@ function hud() {
       `gpu geo ${renderer.info.memory.geometries}  tex ${renderer.info.memory.textures}  calls ${renderer.info.render.calls}`,
     ].join('\n')
   }
+}
+
+// Name plates follow the podium blocks at any aspect ratio.
+const podiumXY = new T.Vector3()
+function placePodium() {
+  if (menu.current !== 'results') return
+  ;[...$('podium').children].forEach((plate, i) => {
+    if (menuScene.podiumPoint(i, podiumXY)) plate.style.transform = `translate(${Math.round(podiumXY.x * innerWidth)}px, ${Math.round(podiumXY.y * innerHeight)}px) translate(-50%, -100%)`
+  })
 }
 
 // ------------------------------------------------------------------------------------ frame loop
@@ -732,7 +659,10 @@ function frame(now) {
 
   kick = T.MathUtils.damp(kick, 0, 18, dt)
   kickYaw = T.MathUtils.damp(kickYaw, 0, 14, dt)
-  shake = Math.max(0, shake - dt * 2.5)
+  // Critically damped spring, solved exactly so it is equally smooth at any frame rate.
+  const fv = flinch.v + FLINCH_RATE * flinch.x, fd = Math.exp(-FLINCH_RATE * dt)
+  flinch.x = (flinch.x + fv * dt) * fd
+  flinch.v = (flinch.v - FLINCH_RATE * fv * dt) * fd
   landDip = T.MathUtils.damp(landDip, 0, 9, dt)
   smoothOffset.multiplyScalar(Math.exp(-14 * dt))
 
@@ -750,7 +680,7 @@ function frame(now) {
     const dead = me.hp <= 0
     const deadMs = dead ? performance.now() - deathAt : 0
     const deadK = dead ? Math.min(1, deadMs / 600) : 0
-    roll = T.MathUtils.damp(roll, (me.slide > 0 ? 0.06 : 0) + deadK * 0.5, 8, dt)
+    roll = T.MathUtils.damp(roll, (me.slide > 0 ? 0.06 : 0) + (reduced.matches ? 0 : deadK * 0.5), 8, dt)
     const killer = dead && killerId && killerId !== room.id ? state.players.find(p => p.id === killerId) : null
     if (killer && killer.hp > 0 && deadMs > 900) {
       // Spectator camera: chase the killer from behind and above.
@@ -761,34 +691,26 @@ function frame(now) {
       roll = 0
     } else {
       camera.position.set(pos.x, pos.y + eyeHeight - landDip - deadK * (eyeHeight - 0.35), pos.z)
-      const sh = shake * shake
-      // Recoil comes from the predicted (authoritative) state; kick/shake are camera-only.
-      camera.rotation.set(clamp(pitch + (me.recoil || 0) + kick + (Math.random() - 0.5) * sh * 0.02, -1.55, 1.55), yaw + (me.recoilYaw || 0) + kickYaw + (Math.random() - 0.5) * sh * 0.02, roll)
+      // Recoil comes from the predicted (authoritative) state; kick and flinch are camera-only, and flinch only
+      // rolls the view, so being hit never moves the crosshair off its target.
+      camera.rotation.set(clamp(pitch + (me.recoil || 0) + kick, -1.55, 1.55), yaw + (me.recoilYaw || 0) + kickYaw, roll + flinch.x)
     }
-    const zoom = me.aiming ? WEAPONS[me.weapon].adsZoom : 1
+    const zoom = me.aiming ? gunOf(me).adsZoom : 1
     const targetFov = verticalFov(settings.fov) / zoom + (me.sprinting ? 3 : 0) + (me.slide > 0 ? 5 : 0)
     camera.fov = T.MathUtils.damp(camera.fov, targetFov, 14, dt)
     camera.updateProjectionMatrix()
-    view.setWeapon(me.weapon)
+    view.setWeapon(gunId(me))
     const side = me.vx * Math.cos(yaw) - me.vz * Math.sin(yaw)
-    const W = WEAPONS[me.weapon]
+    const W = gunOf(me)
     view.update(dt, {
       speed, ground: me.ground, sprinting: me.sprinting, aiming: me.aiming, crouched: me.crouched, swap: me.swap, dead,
       lookDX, lookDY, strafe: side, reloadT: me.reload > 0 && W.reload ? 1 - me.reload / W.reload : -1,
     })
     lookDX = lookDY = 0
-    const gap = 6 + currentSpread(me) * 520 + (me.cooldown > 0 ? 3 : 0)
-    $('crosshair').style.opacity = String(Math.max(0, 1 - view.aim * 1.6) * (dead ? 0 : 1))
-    for (const [cls, x, y] of [['ch-l', -gap - 9, 0], ['ch-r', gap, 0], ['ch-t', 0, -gap - 9], ['ch-b', 0, gap]]) {
-      const el = $('crosshair').querySelector('.' + cls)
-      if (x) el.style.left = x + 'px'; else el.style.top = y + 'px'
-    }
+    crossGap = 6 + currentSpread(me) * 520 + (me.cooldown > 0 ? 3 : 0)
   } else {
-    const a = time * 0.05
-    camera.position.set(Math.sin(a) * 30, 14 + Math.sin(time * 0.1) * 2, Math.cos(a) * 30)
-    camera.lookAt(0, 2, 0)
-    camera.fov = 60
-    camera.updateProjectionMatrix()
+    menuScene.playerFov = verticalFov(settings.fov)
+    menuScene.update(dt, time)
   }
 
   const rt = renderTime()
@@ -797,22 +719,23 @@ function frame(now) {
     if (!model) continue
     const pose = interp.sampleSmoothed(p.id, rt) || p
     model.update(pose, dt, time, camera.position)
-    if (pose.connected === false) model.root.visible = false
+    if (pose.connected === false || menu.current === 'results') model.root.visible = false
   }
   for (const m of pickupMeshes) if (m.visible) { m.rotation.y = time * 1.2; m.children[0].position.y = m.children[1].position.y = Math.sin(time * 2.4) * 0.05 }
 
   renderer.clear()
   renderer.render(scene, camera)
-  if (playing && me && view.lowered < 0.98) {
+  const armory = menu.current === 'loadout', scoped = !!(playing && me && view.scoped && me.hp > 0)
+  if (playing && me && view.lowered < 0.98 && !scoped && !armory) {
     renderer.clearDepth()
     renderer.render(view.scene, view.camera)
   }
+  if (armory) menuScene.renderArmory(dt)
+  if (!playing) placePodium()
 
-  $('hitmarker').style.opacity = now < hitUntil ? '1' : '0'
-  $('damage').style.opacity = now < damageUntil ? '0.75' : me && me.hp > 0 && me.hp <= 30 ? String(0.25 + Math.sin(time * 4) * 0.1) : '0'
-  if (now > noticeUntil && $('notice').textContent) $('notice').textContent = ''
+  hud.frame({ now: performance.now(), me, yaw, gap: crossGap, aim: view.aim, playing, scoped })
   uiClock += dt
-  if (uiClock > 0.1 && playing) { hud(); uiClock = 0 }
+  if (uiClock > 0.1 && playing) { hudSlow(); uiClock = 0 }
 
   frames++
   frameTime += realDt
@@ -828,21 +751,22 @@ function frame(now) {
   }
 }
 
-camera.position.set(30, 14, 30)
-camera.lookAt(0, 2, 0)
+menu.show('main', { focus: false })
+menuScene.update(0, 0)
 renderer.clear()
 renderer.render(scene, camera)
 $('engineLoading').hidden = true
 document.body.dataset.engine = 'ready'
-$('loadStatus').textContent = '3D ENGINE READY · FOUNDRY ARENA · VX-7 / P-11 / KX-3'
 requestAnimationFrame(frame)
+menuScene.prewarmMatch()
+menuScene.startIntro()
 
 // Read-only telemetry for reproducible browser validation.
 window.blackoutDiagnostics = () => ({
   renderer: { ...renderer.info.render }, memory: { ...renderer.info.memory }, programs: renderer.info.programs?.length, phase: state.phase, room: room.code, isHost: room.isHost, fps, locked,
   effects: { tracers: effects.t.filter(t => t.life > 0).length, emitted: effects.tracerCount, max: effects.maxT },
   conn: room.conn, sid: interp.sid, round: state.round, soldiers: soldiers.size,
-  me: me && { x: me.x, y: me.y, z: me.z, hp: me.hp, ammo: me.ammo, reserve: me.reserve, weapon: me.weapon, ground: me.ground, aiming: me.aiming, kills: serverMe?.kills, height: me.height, slide: me.slide, protect: me.protect },
+  me: me && { x: me.x, y: me.y, z: me.z, hp: me.hp, ammo: me.ammo, reserve: me.reserve, weapon: me.weapon, primary: me.primary, ground: me.ground, aiming: me.aiming, kills: serverMe?.kills, height: me.height, slide: me.slide, protect: me.protect },
   pending: predictor.pending.length, prediction: { ...predictor.stats }, interpolation: { ...interp.stats }, net: { ...room.metrics },
   paused, playing, chatHidden: $('chatInput').hidden, qaControl, inLobbyView,
   players: state.players.map(p => ({ id: p.id, name: p.name, x: p.x, y: p.y, z: p.z, hp: p.hp, kills: p.kills, deaths: p.deaths, connected: p.connected })),
@@ -851,7 +775,7 @@ window.blackoutDiagnostics = () => ({
 // Development-only QA hooks: drive input without pointer lock in headless browsers.
 if (import.meta.env.DEV && qs.has('qa')) {
   window.__qa = {
-    control(on = true) { qaControl = on; paused = false; $('pause').hidden = true },
+    control(on = true) { qaControl = on; paused = false; if (playing) menu.show(null) },
     look(y, p) { yaw = y; pitch = p },
     key(code, down) { if (down) { keys.add(code); if (code === 'Space') latch.jump = true } else keys.delete(code) },
     fire(on) { fireHeld = on; if (on) latch.fire = true },
@@ -861,6 +785,7 @@ if (import.meta.env.DEV && qs.has('qa')) {
     command(type, data) { room.command(type, data) },
     addBots(n) { for (let i = 0; i < n; i++) room.command('add', { id: 'qa-bot-' + (__qa.botSeq = (__qa.botSeq || 0) + 1), name: 'QA' + __qa.botSeq, bot: true }) },
     removeBots() { for (const p of state.players) if (p.id.startsWith('qa-bot-')) room.command('remove', { id: p.id }) },
+    hurt(from, by) { handleEvent({ eventId: 'qa-' + performance.now() + Math.random(), type: 'damage', id: room.id, by, from }) },
     dropLink() { room.dropLinkForTest() },
     roomCode: () => room.code,
     roomId: () => room.id,

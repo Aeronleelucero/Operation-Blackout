@@ -36,7 +36,7 @@ test('protocol: snapshots round-trip; malformed host messages are rejected', () 
   const snap = a.snapshot()
   const back = parseHostMessage(JSON.parse(JSON.stringify(encodeSnapshot(snap))))
   assert.equal(back.sid, snap.sid); assert.equal(back.phase, 'countdown'); assert.equal(back.players.length, 2)
-  for (const k of ['id', 'name', 'x', 'y', 'z', 'ground', 'crouched', 'hp', 'ack', 'connected']) assert.deepEqual(back.players[0][k], snap.players[0][k], k)
+  for (const k of ['id', 'name', 'x', 'y', 'z', 'ground', 'crouched', 'hp', 'ack', 'connected']) assert.deepEqual(back.players[0][k], JSON.parse(JSON.stringify(snap.players[0][k])), k) // JSON turns -0 into 0
   assert.deepEqual(back.players[0].ammo, snap.players[0].ammo)
   for (const m of [{ type: 's' }, { type: 's', sid: 'a', t: 1, ph: 9, p: [] }, { type: 's', sid: 'a', t: 1, ph: 0, p: [[1, 2]] },
     { type: 'ev', sid: 'a', list: [{ type: 'kill' }] }, { type: 'welcome' }, { type: 'chat', name: 'a', text: 'x'.repeat(500) }, { type: 'zzz' }])
@@ -270,4 +270,23 @@ test('netsim: 12 players — host tick time, snapshot size and per-client bandwi
   assert.ok(m.snapshotBytes < 12000, `snapshot ${m.snapshotBytes} B`)
   assert.ok(m.downKBs < 400, `per-client downstream ${m.downKBs} KB/s`)
   assert.ok(m.avgCorrectionCm < 1)
+})
+
+test('protocol: lobby ready flags are validated in both directions', () => {
+  assert.deepEqual(parseClientMessage({ type: 'ready', on: true }), { type: 'ready', on: true })
+  for (const bad of [{ type: 'ready' }, { type: 'ready', on: 1 }]) assert.equal(parseClientMessage(bad), null)
+  assert.deepEqual(parseHostMessage({ type: 'ready', ids: ['a'] }), { type: 'ready', ids: ['a'] })
+  for (const bad of [{ type: 'ready', ids: [1] }, { type: 'ready', ids: Array(13).fill('a') }, { type: 'ready' }]) assert.equal(parseHostMessage(bad), null)
+})
+
+test('protocol: every primary survives the wire in every slot; loadout messages are validated', () => {
+  const a = new Authority()
+  const p = a.add('h', 'Host')
+  for (const primary of [0, 3, 4, 5, 6]) for (const weapon of [0, 1, 2]) {
+    Object.assign(p, { primary, weapon })
+    const back = parseHostMessage(JSON.parse(JSON.stringify(encodeSnapshot(a.snapshot())))).players[0]
+    assert.equal(back.primary, primary); assert.equal(back.weapon, weapon)
+  }
+  assert.deepEqual(parseClientMessage({ type: 'loadout', primary: 5 }), { type: 'loadout', primary: 5 })
+  for (const primary of [1, 2, 7, -1, '5', null]) assert.equal(parseClientMessage({ type: 'loadout', primary }), null)
 })

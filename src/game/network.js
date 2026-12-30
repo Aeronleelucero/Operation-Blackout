@@ -104,12 +104,15 @@ class Link {
 }
 
 export class Room {
-  constructor({ onState, onEvents, onStatus, onChat, onConnection }) {
+  constructor({ onState, onEvents, onStatus, onChat, onConnection, onReady }) {
     this.onState = onState
     this.onEvents = onEvents
     this.onStatus = onStatus
     this.onChat = onChat
     this.onConnection = onConnection || (() => {})
+    this.onReady = onReady || (() => {})
+    this.primary = 0           // chosen gun id, sent with the join request and on every change
+    this.ready = new Set()     // lobby only: tokens of players who marked themselves ready
     this.peer = null
     this.members = new Map()   // host: token → { link, name, rtt, limits, strikes, lost, grace }
     this.link = null           // client: link to host
@@ -159,6 +162,7 @@ export class Room {
     this.latestState = null
     this.byeReceived = false
     this.ping = 0
+    this.ready.clear()
     this.setConn(final, reason)
   }
 
@@ -186,16 +190,30 @@ export class Room {
 
   command(type, data = {}) { this.authority?.postMessage({ type, ...data }) }
   publish() { this.command('snapshot') }
-  start() { if (this.isHost && this.authority) { this.command('start'); this.publish() } }
+  start() { if (this.isHost && this.authority) { this.ready.clear(); this.publishReady(); this.command('start'); this.publish() } }
+
+  // Lobby readiness is advisory (the host can always start) and lives beside the simulation: it is
+  // never part of a snapshot, so the wire format and protocol version are unchanged.
+  publishReady() {
+    this.onReady(this.ready)
+    if (this.isHost) this.broadcastReliable({ type: 'ready', ids: [...this.ready] })
+  }
+  setReady(on) { if (!this.isHost) this.link?.sendReliable({ type: 'ready', on }) }
   returnToLobby() { if (this.isHost && this.authority) { this.command('lobby'); this.publish() } }
 
-  practice(name) {
+  setPrimary(primary) {
+    this.primary = primary
+    if (this.authority) this.command('loadout', { id: this.id, primary })
+    else this.link?.sendReliable({ type: 'loadout', primary })
+  }
+
+  practice(name, level = 'medium') {
     this.cleanup()
     this.id = 'local'
     this.isHost = true
     this.createAuthority()
-    this.command('add', { id: this.id, name })
-    for (let i = 0; i < 5; i++) this.command('add', { id: 'bot-' + i, name: ['Viper', 'Rook', 'Ghost', 'Echo', 'Flint'][i], bot: true })
+    this.command('add', { id: this.id, name, primary: this.primary })
+    for (let i = 0; i < 5; i++) this.command('add', { id: 'bot-' + i, name: ['Viper', 'Rook', 'Ghost', 'Echo', 'Flint'][i], bot: true, level, primary: [0, 4, 3, 0, 4][i] })
     this.command('start')
     this.publish()
     this.setConn(CONN.CONNECTED, 'practice')
@@ -217,7 +235,7 @@ export class Room {
     this.id = randomToken()
     const session = this.session
     this.setConn(CONN.CONNECTING, host ? 'Creating room…' : 'Connecting…')
-    this.status(host ? 'CREATING ROOM…' : 'CONNECTING…')
+    this.status(host ? 'Opening the room…' : 'Connecting…')
     const ice = await loadIceServers()
     if (session !== this.session) return
     if (host) this.createAuthority()
@@ -229,10 +247,10 @@ export class Room {
       if (session !== this.session) return
       if (host) {
         if (this.conn !== CONN.CONNECTING) return // signaling reconnect, not a new room
-        this.command('add', { id: this.id, name: this.name })
+        this.command('add', { id: this.id, name: this.name, primary: this.primary })
         this.publish()
         this.setConn(CONN.CONNECTED, 'Room ' + this.code + ' ready')
-        this.status('ROOM ' + this.code + ' · READY · SHARE THE CODE')
+        this.status('Room open')
         this.every(HEARTBEAT_MS, () => this.hostHeartbeat(session))
       } else if (this.conn === CONN.CONNECTING) this.connectToHost(session)
     })
@@ -276,7 +294,7 @@ export class Room {
       const link = new Link(conn, this.metrics)
       link.attachStateChannel()
       const token = meta.token
-      const member = this.members.get(token) || { name: sanitizeName(meta.name), strikes: 0, limits: { c: new RateLimiter(150, 60), chat: new RateLimiter(2, 3), pong: new RateLimiter(6, 6) } }
+      const member = this.members.get(token) || { name: sanitizeName(meta.name), strikes: 0, limits: { c: new RateLimiter(150, 60), chat: new RateLimiter(2, 3), ready: new RateLimiter(4, 6), loadout: new RateLimiter(4, 8), pong: new RateLimiter(6, 6) } }
       clearTimeout(member.grace)
       const old = member.link
       member.link = link
@@ -289,8 +307,9 @@ export class Room {
       conn.on('close', () => this.memberLost(token, member, link, session))
       conn.on('error', () => this.memberLost(token, member, link, session))
       link.sendReliable({ type: 'welcome', id: token, v: PROTOCOL_VERSION, code: this.code })
-      this.command('add', { id: token, name: member.name })
+      this.command('add', { id: token, name: member.name, primary: meta.primary })
       this.publish()
+      this.publishReady()
     })
   }
 
@@ -312,6 +331,12 @@ export class Room {
       this.command('rtt', { id: token, ms: member.rtt })
     } else if (m.type === 'chat') {
       if (member.limits.chat.allow(t)) this.relayChat(token, m.text)
+    } else if (m.type === 'ready') {
+      if (!member.limits.ready.allow(t)) return
+      if (m.on) this.ready.add(token); else this.ready.delete(token)
+      this.publishReady()
+    } else if (m.type === 'loadout') {
+      if (member.limits.loadout.allow(t)) this.command('loadout', { id: token, primary: m.primary })
     } else if (m.type === 'bye') {
       member.leaving = true
       link.close()
@@ -332,6 +357,7 @@ export class Room {
     if (session !== this.session || member.link !== link || member.lost) return
     member.lost = true
     link.close()
+    if (this.ready.delete(token)) this.publishReady()
     const remove = () => {
       if (session !== this.session || this.members.get(token) !== member || !member.lost) return
       this.members.delete(token)
@@ -373,7 +399,7 @@ export class Room {
   // ----------------------------------------------------------------------------- client side
   connectToHost(session) {
     if (session !== this.session || !this.peer || this.peer.destroyed) return
-    const conn = this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json', metadata: { name: this.name, token: this.id, v: PROTOCOL_VERSION } })
+    const conn = this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json', metadata: { name: this.name, token: this.id, v: PROTOCOL_VERSION, primary: this.primary } })
     const link = new Link(conn, this.metrics)
     let welcomed = false
     conn.on('open', () => {
@@ -391,10 +417,11 @@ export class Room {
         if (m.v !== PROTOCOL_VERSION) return this.fail('Game version mismatch — reload the page.')
         welcomed = true
         this.setConn(CONN.CONNECTED, 'Room ' + this.code)
-        this.status('CONNECTED · ROOM ' + this.code)
+        this.status('Connected')
       } else if (m.type === 'ping') link.sendReliable({ type: 'pong', at: m.at })
       else if (m.type === 'ev') this.onEvents(m.list, m.sid)
       else if (m.type === 'chat') this.onChat(m.name, m.text)
+      else if (m.type === 'ready') { this.ready = new Set(m.ids); this.onReady(this.ready) }
       else if (m.type === 'reject') this.fail(m.message || 'Rejected by host.')
       else if (m.type === 'bye') { this.byeReceived = true; this.cleanup(CONN.DISCONNECTED, 'The host closed the room.') }
       else if (m.players) { this.metrics.stateChannel = link.stateOpen; this.onState({ ...m, events: [] }) }
@@ -421,7 +448,7 @@ export class Room {
   reconnect(session) {
     if (session !== this.session || this.conn === CONN.RECONNECTING) return
     this.setConn(CONN.RECONNECTING, 'Connection lost — reconnecting…')
-    this.status('CONNECTION LOST · RECONNECTING…')
+    this.status('Connection lost. Reconnecting…')
     const until = now() + RECONNECT_GRACE_MS
     const attempt = () => {
       if (session !== this.session || this.conn !== CONN.RECONNECTING) return

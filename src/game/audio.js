@@ -1,4 +1,12 @@
 // Original synthesized sound effects (Web Audio). No external samples.
+import { WEAPONS } from './world.js'
+
+// Per gun id: crack length, brightness, tail length, tail tone, boom pitch, boom gain.
+const SHOTS = [
+  [0.09, 2000, 0.32, 1400, 140, 0.75], [0.07, 2600, 0.22, 1400, 190, 0.5], [0.05, 2000, 0.1, 1000, 140, 0.3],
+  [0.075, 2500, 0.26, 1700, 165, 0.6], [0.1, 1500, 0.4, 1050, 115, 0.95], [0.14, 1100, 0.6, 900, 88, 1.15], [0.12, 1700, 1.05, 1100, 78, 1.2],
+]
+
 export class Sound {
   constructor() { this.ctx = null; this.enabled = true; this.volume = 0.8 }
 
@@ -63,7 +71,7 @@ export class Sound {
     o.start(now); o.stop(now + dur + 0.05)
   }
 
-  // weapon: 0 rifle, 1 pistol. distance in meters (0 = local), pan -1..1
+  // weapon: gun id. distance in meters (0 = local), pan -1..1
   shot(weapon = 0, distance = 0, pan = 0) {
     if (!this.ensure()) return
     const far = Math.min(1, distance / 60)
@@ -75,12 +83,21 @@ export class Sound {
       lp.type = 'lowpass'; lp.frequency.value = 7000 - far * 5600
       lp.connect(dest); d = lp
     }
-    const p = weapon === 1
-    this.noiseBurst(d, { dur: p ? 0.07 : 0.09, gain: 0.9, freq: p ? 2600 : 2000, q: 0.6, sweep: 700 })
-    this.noiseBurst(d, { dur: p ? 0.22 : 0.32, gain: 0.35, type: 'lowpass', freq: 1400, sweep: 200, attack: 0.004 })
-    this.tone(d, { dur: 0.13, gain: p ? 0.5 : 0.75, freq: p ? 190 : 140, end: 42, type: 'sine' })
-    this.tone(d, { dur: 0.04, gain: 0.18, freq: p ? 1300 : 900, end: 300, type: 'square' })
+    const [crack, bright, tail, low, boom, thump] = SHOTS[weapon] || SHOTS[0]
+    this.noiseBurst(d, { dur: crack, gain: 0.9, freq: bright, q: 0.6, sweep: 700 })
+    this.noiseBurst(d, { dur: tail, gain: 0.35 + (tail > 0.4 ? 0.15 : 0), type: 'lowpass', freq: low, sweep: 160, attack: 0.004 })
+    this.tone(d, { dur: 0.1 + tail * 0.12, gain: thump, freq: boom, end: 40, type: 'sine' })
+    this.tone(d, { dur: 0.04, gain: 0.18, freq: bright * 0.46, end: 300, type: 'square' })
+    if (weapon === 5 && !distance) { this.rack(d, 0.25); return }
+    if (weapon === 6 && !distance) { this.rack(d, 0.5, 0.3); return }
     if (!distance) this.noiseBurst(d, { t: 0.05, dur: 0.035, gain: 0.07, freq: 5200, q: 4 }) // mechanism
+  }
+
+  // Pump or bolt: back, then forward.
+  rack(d, at, gap = 0.2) {
+    this.noiseBurst(d, { t: at, dur: 0.07, gain: 0.5, freq: 1500, q: 2, sweep: 2600 })
+    this.noiseBurst(d, { t: at + gap, dur: 0.06, gain: 0.6, freq: 2300, q: 2.5, sweep: 1100 })
+    this.tone(d, { t: at + gap + 0.03, dur: 0.04, gain: 0.2, freq: 320, end: 120, type: 'triangle' })
   }
 
   swing() { if (!this.ensure()) return; const d = this.out(0.1, 0.4); this.noiseBurst(d, { dur: 0.18, gain: 0.6, freq: 900, q: 0.7, sweep: 3200, attack: 0.02 }) }
@@ -91,7 +108,13 @@ export class Sound {
   reload(weapon = 0) {
     if (!this.ensure()) return
     const d = this.out(0.15, 0.5)
-    const T = weapon === 1 ? [0.14, 0.75, 0.98] : [0.25, 1.15, 1.55]
+    if (weapon === 5) { // one shell into the tube
+      this.noiseBurst(d, { t: 0.24, dur: 0.05, gain: 0.45, freq: 1500, q: 3 })
+      this.noiseBurst(d, { t: 0.32, dur: 0.04, gain: 0.6, freq: 2600, q: 4 })
+      return
+    }
+    // Seconds at which the animation drops, seats and racks (15 %, 60 % and 72 % of the reload).
+    const T = weapon === 1 ? [0.14, 0.75, 0.98] : [0.12, 0.55, 0.72].map(k => k * WEAPONS[weapon].reload)
     // mag release + out
     this.noiseBurst(d, { t: T[0], dur: 0.05, gain: 0.5, freq: 3200, q: 3 })
     this.tone(d, { t: T[0], dur: 0.06, gain: 0.12, freq: 1700, end: 900, type: 'triangle' })
@@ -125,8 +148,15 @@ export class Sound {
     this.tone(d, { t: 0.08, dur: 0.18, gain: 0.3, freq: base * 1.5, type: 'triangle' })
   }
 
-  hurt() { if (!this.ensure()) return; const d = this.out(0, 0.5); this.tone(d, { dur: 0.16, gain: 0.5, freq: 110, end: 55, type: 'sawtooth' }); this.noiseBurst(d, { dur: 0.1, gain: 0.3, type: 'lowpass', freq: 600 }) }
+  hurt(pan = 0) { if (!this.ensure()) return; const d = this.out(pan, 0.5); this.tone(d, { dur: 0.16, gain: 0.5, freq: 110, end: 55, type: 'sawtooth' }); this.noiseBurst(d, { dur: 0.1, gain: 0.3, type: 'lowpass', freq: 600 }) }
   beep(high = false) { if (!this.ensure()) return; const d = this.out(0, 0.35); this.tone(d, { dur: high ? 0.35 : 0.12, gain: 0.35, freq: high ? 1320 : 880, type: 'square' }) }
   ui() { if (!this.ensure()) return; const d = this.out(0, 0.25); this.tone(d, { dur: 0.05, gain: 0.2, freq: 660, end: 990, type: 'triangle' }) }
+  // Menu hardware. Browsers refuse audio before the first gesture, so stay silent until then
+  // instead of creating a context that would only log a warning.
+  get uiReady() { return !!this.ctx || !!navigator.userActivation?.hasBeenActive }
+  switchTick() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.16); this.noiseBurst(d, { dur: 0.022, gain: 0.7, freq: 3600, q: 5, attack: 0.001 }); this.tone(d, { dur: 0.018, gain: 0.16, freq: 1500, end: 700, type: 'square', attack: 0.001 }) }
+  switchThrow() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.34); this.noiseBurst(d, { dur: 0.03, gain: 0.8, freq: 2300, q: 3, attack: 0.001 }); this.noiseBurst(d, { t: 0.045, dur: 0.05, gain: 0.9, freq: 1100, q: 2, attack: 0.001 }); this.tone(d, { t: 0.045, dur: 0.06, gain: 0.35, freq: 170, end: 70 }) }
+  switchBack() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.26); this.noiseBurst(d, { dur: 0.04, gain: 0.8, freq: 1300, q: 2, attack: 0.001 }); this.tone(d, { dur: 0.05, gain: 0.25, freq: 130, end: 60 }) }
+  relay() { if (!this.uiReady || !this.ensure()) return; const d = this.out(0, 0.4); this.noiseBurst(d, { dur: 0.05, gain: 0.8, freq: 800, q: 1.4, attack: 0.001 }); this.tone(d, { dur: 0.22, gain: 0.22, freq: 100, end: 98, type: 'sawtooth', attack: 0.01 }) }
   death() { if (!this.ensure()) return; const d = this.out(0, 0.5); this.tone(d, { dur: 0.6, gain: 0.35, freq: 300, end: 70, type: 'triangle' }) }
 }

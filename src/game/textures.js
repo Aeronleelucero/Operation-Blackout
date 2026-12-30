@@ -160,7 +160,7 @@ export function textTexture(text, { color = '#2a3640', size = 120, font = '900',
   x.fillStyle = color
   x.font = `${font} ${size}px "Barlow Condensed", "Arial Narrow", sans-serif`
   x.textAlign = 'center'; x.textBaseline = 'middle'
-  x.fillText(text, width / 2, height / 2 + size * 0.04)
+  x.fillText(text, width / 2, height / 2 + size * 0.04, width * 0.94) // never clip a sign, whatever font loaded
   return finish(c, false)
 }
 

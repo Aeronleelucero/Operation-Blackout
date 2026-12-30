@@ -22,7 +22,7 @@ client ◀──{type:'ev'} events (reliable, ordered)─── host Room
 
 ## Transport
 * **Reliable/ordered** PeerJS DataConnection: handshake (`welcome`, protocol version), events
-  (kills, shots, pickups), chat, heartbeats.
+  (kills, shots, pickups), chat, lobby `ready` flags (advisory, not in snapshots), heartbeats.
 * **Unreliable/unordered** negotiated `RTCDataChannel` (`maxRetransmits: 0`) on the same peer
   connection: snapshots and input commands. PeerJS's own `reliable: false` only sets
   `ordered: false` and still retransmits, so it cannot drop stale state; this extra channel can.
@@ -43,6 +43,13 @@ client ◀──{type:'ev'} events (reliable, ordered)─── host Room
 * Remote players are interpolated at an adaptive delay (100–200 ms, tracks measured jitter);
   out-of-order, duplicate and foreign-session snapshots are ignored; extrapolation ≤ 150 ms;
   a render-only smoother absorbs discontinuities.
+
+## Loadout
+Each player has one primary (`PRIMARIES` in `world.js`), a sidearm and a knife. `player.weapon` is the
+slot; `gunOf(player)` gives the gun. The choice travels in the join metadata and in a reliable
+`{type:'loadout', primary}` message, is validated by the host, and takes effect with the next life
+(immediately outside a match). Snapshots pack slot and primary into the one `weapon` number.
+A shotgun blast is one `shot` event with a `pellets` list; pellets on one player are a single wound.
 
 ## Hit validation
 Hitscan and knife hits are resolved only on the authority, from the shooter's authoritative
